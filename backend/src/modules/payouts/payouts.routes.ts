@@ -137,6 +137,18 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
       [input.status, intentId],
     );
 
+    await tx.query(
+      `INSERT INTO lifecycle_events
+        (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state, metadata)
+       VALUES ($1, $2, $3, 'payout_intent', $4, 'payout_status_changed', $5, $6, $7::jsonb)`,
+      [intent.branch_id, intent.tenant_id, req.auth!.userId,
+       intent.id, intent.status, input.status,
+       JSON.stringify({
+         collectionPosition: result.rows[0].collection_position,
+         netPayoutPence: intent.net_payout_pence
+       })],
+    );
+
     if (input.status === 'paid' || input.status === 'failed') {
       await tx.query(
         `INSERT INTO payouts (payout_intent_id, status, payment_provider, payment_reference, paid_at)

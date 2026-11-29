@@ -59,6 +59,20 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
       [input.branchId, input.name, input.contributionAmountPence, input.frequency,
        input.capacity, input.publicJoinEnabled, currentFee.maintenance_fee_bps, req.auth!.userId],
     );
+    await tx.query(
+      `INSERT INTO lifecycle_events
+        (branch_id, actor_user_id, entity_type, entity_id, event_type, new_state, metadata)
+       VALUES ($1, $2, 'circle_configuration', $3, 'circle_configuration_created', $4, $5::jsonb)`,
+      [
+        input.branchId, req.auth!.userId, result.rows[0].id, result.rows[0].status,
+        JSON.stringify({
+          contributionAmountPence: input.contributionAmountPence,
+          frequency: input.frequency,
+          capacity: input.capacity,
+          maintenanceFeeBps: currentFee.maintenance_fee_bps
+        })
+      ],
+    );
     return result.rows[0];
   });
   res.status(201).json({ ok: true, data: created });

@@ -142,6 +142,14 @@ router.patch('/:tenantId/members/:memberId/verification', requireAuth, asyncRout
       throw new AppError({ code: 'TENANT_NOT_VERIFYING', httpStatus: 409, message: 'This circle group is not awaiting member verification' });
     }
 
+    const previousMember = await tx.query<{onboarding_status:string;verification_status:string}>(
+      'SELECT onboarding_status, verification_status FROM tenant_members WHERE id = $1 AND tenant_id = $2 FOR UPDATE',
+      [memberId, tenantId],
+    );
+    if (!previousMember.rowCount) {
+      throw new AppError({ code: 'MEMBER_NOT_FOUND', httpStatus: 404, message: 'Registered circle member not found' });
+    }
+
     const updated = await tx.query(
       `UPDATE tenant_members SET onboarding_status = $1, verification_status = $2,
          verified_at = CASE WHEN $1 = 'approved' AND $2 = 'approved' THEN NOW() ELSE NULL END
@@ -160,6 +168,26 @@ router.patch('/:tenantId/members/:memberId/verification', requireAuth, asyncRout
     if (kycStatus === 'approved' && !reviewedKyc.rowCount) {
       throw new AppError({ code: 'KYC_SUBMISSION_REQUIRED', httpStatus: 409, message: 'The member must submit KYC before verification approval' });
     }
+
+    await tx.query(
+      `INSERT INTO lifecycle_events
+        (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state, metadata)
+       VALUES ($1, $2, $3, 'tenant_member', $4, 'member_verification_reviewed', $5, $6, $7::jsonb)`,
+      [
+        tenant.branch_id, tenantId, req.auth!.userId, memberId,
+        JSON.stringify({
+          onboardingStatus: previousMember.rows[0].onboarding_status,
+          verificationStatus: previousMember.rows[0].verification_status
+        }),
+        kycStatus,
+        JSON.stringify({
+          onboardingStatus: input.onboardingStatus,
+          verificationStatus: input.verificationStatus,
+          kycStatus,
+          reviewedKycRecordIds: reviewedKyc.rows.map((row: {id:string}) => row.id)
+        })
+      ],
+    );
 
     const configResult = await tx.query<{frequency:'weekly'|'monthly';duration_periods:number}>(
       'SELECT frequency, duration_periods FROM circle_configurations WHERE id = $1',

@@ -16,8 +16,8 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
 router.post('/', requireAuth, asyncRoute(async (req, res) => {
   const input = submitSchema.parse(req.body);
   const record = await withTransaction(async (tx) => {
-    const member = await tx.query<{id:string;tenant_status:string}>(
-      `SELECT tm.id, t.status AS tenant_status
+    const member = await tx.query<{id:string;tenant_id:string;branch_id:string;tenant_status:string}>(
+      `SELECT tm.id, t.id AS tenant_id, t.branch_id, t.status AS tenant_status
        FROM tenant_members tm JOIN tenants t ON t.id = tm.tenant_id
        WHERE tm.tenant_id = $1 AND tm.user_id = $2 AND tm.registration_status = 'registered'
        FOR UPDATE OF tm`,
@@ -32,6 +32,16 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
       [req.auth!.userId, member.rows[0].id, input.provider, input.providerReference],
     );
     await tx.query("UPDATE tenant_members SET onboarding_status = 'submitted' WHERE id = $1", [member.rows[0].id]);
+    await tx.query(
+      `INSERT INTO lifecycle_events
+        (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, new_state, metadata)
+       VALUES ($1, $2, $3, 'kyc_record', $4, 'kyc_submitted', 'submitted', $5::jsonb)`,
+      [
+        member.rows[0].branch_id, member.rows[0].tenant_id, req.auth!.userId,
+        created.rows[0].id,
+        JSON.stringify({ tenantMemberId: member.rows[0].id, provider: input.provider })
+      ],
+    );
     return created.rows[0];
   });
   res.status(201).json({ ok: true, data: record });

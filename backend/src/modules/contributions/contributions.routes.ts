@@ -93,6 +93,14 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
          RETURNING id, tenant_id, period_id, tenant_member_id, amount_pence, status, payment_reference, received_at`,
         [input.status, input.paymentReference ?? null, contributionId],
       );
+      await tx.query(
+        `INSERT INTO lifecycle_events
+          (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state, metadata)
+         VALUES ($1, $2, $3, 'contribution', $4, 'contribution_status_changed', $5, $6, $7::jsonb)`,
+        [contribution.branch_id, contribution.tenant_id, req.auth!.userId,
+         contribution.id, contribution.status, input.status,
+         JSON.stringify({ amountPence: contribution.amount_pence })],
+      );
       if (input.status === 'received') {
         await tx.query(
           `INSERT INTO notifications (user_id, tenant_id, channel, notification_type, payload, status, sent_at)
@@ -111,6 +119,13 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
        WHERE id = $1
        RETURNING id, tenant_id, period_id, tenant_member_id, amount_pence, status, payment_reference, received_at, reconciled_at`,
       [contributionId],
+    );
+    await tx.query(
+      `INSERT INTO lifecycle_events
+        (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state, metadata)
+       VALUES ($1, $2, $3, 'contribution', $4, 'contribution_status_changed', 'received', 'reconciled', $5::jsonb)`,
+      [contribution.branch_id, contribution.tenant_id, req.auth!.userId,
+       contribution.id, JSON.stringify({ amountPence: contribution.amount_pence })],
     );
     await tx.query(
       `INSERT INTO ledger_transactions
