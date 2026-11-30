@@ -76,7 +76,9 @@ router.get('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
  const result=await pool.query('SELECT id,name,slug,status,contact_email,contact_phone,description,created_at FROM branches WHERE id=$1',[id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
- res.json({ok:true,data:result.rows[0]});
+ const row=result.rows[0];
+ res.json({ok:true,data:{...row,contactEmail:row.contact_email,contactPhone:row.contact_phone,aboutText:row.description,
+  description:row.description,branchId:row.id}});
 }));
 router.patch('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
