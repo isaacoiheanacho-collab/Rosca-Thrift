@@ -73,16 +73,29 @@ router.get('/contributions',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const q=querySchema.parse(req.query);await assertBranch(q.branchId,req.auth!.userId,req.auth!.role);
  const result=await pool.query(
-  `SELECT pi.id,pi.tenant_id,pi.collection_position,tm.user_id,u.full_name,u.phone_e164,
+  `SELECT pi.id,pi.tenant_id,pi.collection_position,tm.user_id,tm.position,u.full_name,u.phone_e164,
+          t.tenant_sequence,t.capacity,cc.name AS configuration_name,cp.due_at,
           pi.gross_pool_pence,pi.tvc_adjustment_pence,pi.amount_after_tvc_pence,pi.platform_fee_bps,
           pi.platform_fee_pence,pi.net_payout_pence,pi.status,pi.approved_at,pi.created_at,
-          p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,p.failure_reason
-   FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id
+          p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,p.failure_reason,
+          rr.id AS receipt_id,rr.storage_key AS receipt_storage_key
+   FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
+   JOIN contribution_periods cp ON cp.tenant_id=pi.tenant_id AND cp.period_number=pi.collection_position
    JOIN tenant_members tm ON tm.id=pi.recipient_member_id JOIN users u ON u.id=tm.user_id
    LEFT JOIN payouts p ON p.payout_intent_id=pi.id
+   LEFT JOIN LATERAL(SELECT id,storage_key FROM receipts WHERE payout_id=p.id ORDER BY created_at DESC LIMIT 1) rr ON TRUE
    WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR pi.tenant_id=$2) AND ($3::text IS NULL OR pi.status=$3)
    ORDER BY pi.created_at DESC,pi.id DESC LIMIT $4 OFFSET $5`,
   [q.branchId,q.tenantId??null,q.status??null,q.limit,q.offset]);
- res.json({ok:true,data:result.rows,pagination:{limit:q.limit,offset:q.offset}});
+ const rows=await Promise.all(result.rows.map(async r=>({
+  id:r.id,tenantId:r.tenant_id,tenantName:r.configuration_name,cycle:r.collection_position,tenure:r.tenant_sequence,
+  recipientUserId:r.user_id,recipientName:r.full_name,recipientSlot:r.position,dueDate:r.due_at,createdAt:r.created_at,
+  grossPence:r.gross_pool_pence,tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
+  platformFeeBps:r.platform_fee_bps,platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
+  state:r.status==='paid'?'CONFIRMED':r.status==='approved'&&r.receipt_id?'RECEIPT_UPLOADED':String(r.status).toUpperCase(),
+  hasReceipt:Boolean(r.receipt_id),reference:r.payment_reference||r.id,payoutReceiptUrl:r.receipt_storage_key?await getPresignedDownloadUrl(r.receipt_storage_key,300):null,
+  confirmedAt:r.paid_at,failureReason:r.failure_reason
+ })));
+ res.json({ok:true,data:rows,pagination:{limit:q.limit,offset:q.offset}});
 }));
 export {router as branchOperationsRoutes};
