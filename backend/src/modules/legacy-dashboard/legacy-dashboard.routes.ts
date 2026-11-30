@@ -108,7 +108,7 @@ router.get('/branch-admin/payouts', requireAuth, asyncRoute(async(req,res)=>{
     ...r,tenantId:r.tenant_id,recipientUserId:r.recipient_user_id,recipientName:r.recipient_name,
     grossPence:r.gross_pool_pence, tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
     platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
-    state:String(r.status).toUpperCase(),reference:r.payment_reference,
+    state:r.status==='paid'?'CONFIRMED':String(r.status).toUpperCase(),reference:r.payment_reference,
   })),total:result.rowCount}});
 }));
 
