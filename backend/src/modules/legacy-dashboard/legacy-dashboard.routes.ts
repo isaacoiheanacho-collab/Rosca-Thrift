@@ -466,10 +466,12 @@ router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const result=await pool.query(`SELECT t.id,t.tenant_sequence,t.capacity,t.status,c.name AS configuration_name,
+  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
+    (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
   COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS members
   FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
   WHERE t.branch_id=$1 GROUP BY t.id,c.name ORDER BY t.created_at DESC LIMIT 100`,[id]);
- res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,name:r.configuration_name,status:String(r.status).toUpperCase(),memberCount:r.members}))}});
+ res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,name:r.configuration_name,status:String(r.status).toUpperCase(),currentCycle:r.current_cycle,memberCount:r.members}))}});
 }));
 
 
@@ -607,8 +609,8 @@ router.get('/users/admin/savers',requireAuth,asyncRoute(async(req,res)=>{
   LEFT JOIN circle_configurations c ON c.id=t.configuration_id
   LEFT JOIN LATERAL(SELECT status FROM kyc_records k WHERE k.user_id=u.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
   WHERE u.role='MEMBER' OR tm.id IS NOT NULL ORDER BY u.created_at DESC LIMIT 1000`);
- res.json({ok:true,data:result.rows.map(r=>({...r,full_name:r.full_name,phone:r.phone_e164,
-  kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED'}))});
+ res.json({ok:true,data:result.rows.map(r=>({...r,full_name:r.full_name,phone:r.phone_e164,slot_number:r.position,
+  kyc_status:!r.kyc_status?'NOT_SUBMITTED':['submitted','under_review'].includes(String(r.kyc_status).toLowerCase())?'PENDING':String(r.kyc_status).toUpperCase()}))});
 }));
 router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.saverId);
@@ -643,7 +645,7 @@ router.get('/super-admin/tenants/:tenantId',requireAuth,asyncRoute(async(req,res
 }));
 router.get('/super-admin/tenants/:tenantId/members',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
- const result=await pool.query(`SELECT tm.id,tm.user_id,tm.position,u.full_name,u.phone_e164,tm.onboarding_status,tm.verification_status,
+ const result=await pool.query(`SELECT tm.id,tm.user_id,tm.position,tm.joined_at,u.full_name,u.phone_e164,tm.onboarding_status,tm.verification_status,
   COALESCE(c.status,'pending') AS contribution_status,c.amount_pence::text AS contribution_amount_pence,cp.due_at,
   EXISTS(SELECT 1 FROM receipts rr WHERE rr.contribution_id=c.id) AS has_receipt
   FROM tenant_members tm JOIN users u ON u.id=tm.user_id
@@ -653,7 +655,7 @@ router.get('/super-admin/tenants/:tenantId/members',requireAuth,asyncRoute(async
   WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[id]);
  res.json({ok:true,data:{members:result.rows.map(r=>({...r,fullName:r.full_name,slotNumber:r.position,
   intentState:r.contribution_status==='received'||r.contribution_status==='reconciled'?'CONFIRMED':r.contribution_status==='failed'?'REJECTED':'PENDING',
-  contributionAmountPence:r.contribution_amount_pence,hasReceipt:Boolean(r.has_receipt),intentDeadlineAt:r.due_at}))}});
+  contributionAmountPence:r.contribution_amount_pence,hasReceipt:Boolean(r.has_receipt),intentDeadlineAt:r.due_at,joinedAt:r.joined_at}))}});
 }));
 router.patch('/super-admin/branches/:branchId/onboarding/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
