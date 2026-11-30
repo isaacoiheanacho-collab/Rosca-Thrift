@@ -239,7 +239,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
    FROM kyc_records kr JOIN users u ON u.id=kr.user_id JOIN tenant_members tm ON tm.id=kr.tenant_member_id
    JOIN tenants t ON t.id=tm.tenant_id JOIN circle_configurations c ON c.id=t.configuration_id
    WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.id=$2)
-    AND ($3::text IS NULL OR kr.status=$3)
+    AND ($3::text IS NULL OR ($3='pending' AND kr.status IN('pending','submitted','under_review')) OR kr.status=$3)
    ORDER BY kr.submitted_at DESC NULLS LAST LIMIT 500`,[branchId,tenantId,status]);
  res.json({ok:true,data:{submissions:result.rows.map(r=>({...r,status:String(r.status).toUpperCase(),
   fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
