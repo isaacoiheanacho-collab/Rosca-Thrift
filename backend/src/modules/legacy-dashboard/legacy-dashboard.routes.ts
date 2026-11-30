@@ -6,6 +6,7 @@ import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
 import { uploadObject } from '../../utils/s3';
+import { sendSms } from '../../utils/sms';
 
 const router = Router();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
@@ -635,6 +636,53 @@ router.post('/super-admin/branch-pool-account/:branchId/reject',requireAuth,asyn
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
   VALUES($1,$2,'branch_pool_account',$1,'branch_pool_account_rejected','inactive',$3::jsonb)`,[id,req.auth!.userId,JSON.stringify({reason})]);
  res.json({ok:true,data:result.rows});
+}));
+
+
+async function reminderRecipients(tenantId:string,branchId:string){
+ return pool.query(`SELECT tm.user_id,u.full_name,u.phone_e164,cp.period_number
+  FROM tenants t JOIN tenant_members tm ON tm.tenant_id=t.id AND tm.registration_status='registered'
+  JOIN users u ON u.id=tm.user_id
+  JOIN contribution_periods cp ON cp.tenant_id=t.id AND cp.status='open'
+  LEFT JOIN contributions c ON c.period_id=cp.id AND c.tenant_member_id=tm.id
+  WHERE t.id=$1 AND t.branch_id=$2 AND t.status='active'
+   AND (c.id IS NULL OR c.status NOT IN('received','reconciled'))
+   AND tm.onboarding_status='approved' AND tm.verification_status='approved'
+  ORDER BY tm.position`,[tenantId,branchId]);
+}
+router.get('/branch-admin/contributions/tenants/:tenantId/reminder-preview',requireAuth,asyncRoute(async(req,res)=>{
+ const tenantId=z.string().uuid().parse(req.params.tenantId);
+ const tenant=await pool.query("SELECT branch_id FROM tenants WHERE id=$1",[tenantId]);
+ if(!tenant.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
+ const branchId=tenant.rows[0].branch_id;
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[branchId,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot send reminders for this circle'});}
+ const result=await reminderRecipients(tenantId,branchId);
+ res.json({ok:true,data:{tenantId,recipientCount:result.rowCount,recipients:result.rows.map(r=>({userId:r.user_id,name:r.full_name,phone:r.phone_e164,periodNumber:r.period_number}))}});
+}));
+router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,asyncRoute(async(req,res)=>{
+ const tenantId=z.string().uuid().parse(req.params.tenantId);
+ const tenant=await pool.query("SELECT branch_id FROM tenants WHERE id=$1",[tenantId]);
+ if(!tenant.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
+ const branchId=tenant.rows[0].branch_id;
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[branchId,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot send reminders for this circle'});}
+ const result=await reminderRecipients(tenantId,branchId);
+ let smsSent=0,smsFailed=0;
+ for(const recipient of result.rows){
+  const message='Reminder: your circle contribution for period '+recipient.period_number+' is outstanding. Please submit your payment and receipt.';
+  const sent=await sendSms(recipient.phone_e164,message);
+  if(sent.ok)smsSent++;else smsFailed++;
+  await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+   VALUES($1,$2,'in_app','contribution.reminder',$3::jsonb,'sent',NOW())`,
+   [recipient.user_id,tenantId,JSON.stringify({periodNumber:recipient.period_number,message})]);
+ }
+ res.json({ok:true,data:{sent:result.rowCount,smsSent,smsFailed}});
+}));
+router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,asyncRoute(async(req,res)=>{
+ throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts; a separate fee receipt is no longer required.'});
+}));
+router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts and cannot be separately approved.'});
 }));
 
 export { router as legacyDashboardRoutes };
