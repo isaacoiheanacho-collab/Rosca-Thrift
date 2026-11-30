@@ -39,7 +39,7 @@ export async function requestOtp(phone: string, purpose: OtpPurpose = 'phone_ver
     throw new AppError({ code: 'PHONE_ALREADY_REGISTERED', httpStatus: 409, message: 'This phone number already has an account. Please sign in or reset your password.' });
   }
   // Do not disclose whether a phone number is registered during recovery.
-  if (purpose === 'password_reset' && (!existing || !existing.password_hash || !existing.phone_verified_at)) {
+  if (purpose === 'password_reset' && (!existing || !existing.phone_verified_at)) {
     return { message: 'If an eligible account exists for this number, a verification code has been sent.' };
   }
   const code = env.IS_DEVELOPMENT && env.DEV_OTP_OVERRIDE
@@ -66,7 +66,7 @@ export async function verifyOtp(
   if (!valid) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
   if (purpose === 'password_reset') {
     const user = await repo.findUserByPhone(input.phone);
-    if (!user?.password_hash || !user.phone_verified_at) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
+    if (!user?.phone_verified_at) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
     const resetToken = jwt.sign({ typ: 'password_reset', phone: input.phone }, accessSecret, { subject: user.id, expiresIn: '10m' });
     return { resetToken, expiresIn: 600 };
   }
