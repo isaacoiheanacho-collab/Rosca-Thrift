@@ -7,6 +7,7 @@ import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
 import { uploadObject } from '../../utils/s3';
 import { sendSms } from '../../utils/sms';
+import { decryptSensitiveField } from '../../utils/secure-fields';
 
 const router = Router();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
@@ -623,7 +624,7 @@ router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(asy
   kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.status,kr.submitted_at,kr.reviewed_at
   FROM kyc_records kr JOIN branches b ON b.id=kr.branch_id
   WHERE kr.branch_id IS NOT NULL ORDER BY kr.submitted_at DESC LIMIT 500`);
- res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:String(r.status).toUpperCase(),branch_name:r.branch_name,
+ res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:r.status==='submitted'||r.status==='under_review'?'PENDING':String(r.status).toUpperCase(),branch_name:r.branch_name,
   account_holder_name:r.account_name,bank_name:r.bank_name,
   sort_code:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
   account_number:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null}))});
