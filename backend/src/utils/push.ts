@@ -30,8 +30,8 @@ export async function processPushQueue():Promise<void>{
     )
     RETURNING q.id AS queue_id,q.notification_id`);
   const details=await pool.query(
-   `SELECT n.id AS notification_id,n.user_id,n.notification_type,n.payload,q.queue_id
-    FROM push_notification_queue q JOIN notifications n ON n.id=q.notification_id
+   `SELECT n.id AS notification_id,n.user_id,u.role AS user_role,n.notification_type,n.payload,q.id AS queue_id
+    FROM push_notification_queue q JOIN notifications n ON n.id=q.notification_id JOIN users u ON u.id=n.user_id
     WHERE q.id=ANY($1::uuid[])`,
    [batch.rows.map(x=>x.queue_id)]);
   for(const item of details.rows){
@@ -43,7 +43,7 @@ export async function processPushQueue():Promise<void>{
      title:String(item.notification_type||'ROSCA Thrift').replace(/[._]/g,' '),
      body:String((item.payload||{}).message||(item.payload||{}).body||'You have a new ROSCA update.'),
      notificationId:item.notification_id,
-     url:'/saver/dashboard.html'
+     url:item.user_role==='SUPER_ADMIN'?'/super-admin/dashboard.html':item.user_role==='BRANCH_ADMIN'?'/branch/dashboard.html':'/saver/dashboard.html'
     });
     let deliveryFailure:string|null=null;
     for(const sub of subscriptions.rows){
