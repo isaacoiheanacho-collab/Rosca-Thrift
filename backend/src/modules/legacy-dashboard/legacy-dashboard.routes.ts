@@ -511,9 +511,13 @@ router.get('/branch-admin/payouts/saver-details/:userId',requireAuth,asyncRoute(
  const userId=z.string().uuid().parse(req.params.userId);
  const access=await pool.query(`SELECT t.branch_id FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.user_id=$1 ORDER BY tm.joined_at DESC LIMIT 1`,[userId]);
  if(!access.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
- if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[access.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot access this saver'});
- }
- throw new AppError({code:'SAVER_BANK_DETAILS_NOT_AVAILABLE',httpStatus:409,message:'Verified payout bank details are not stored in the current backend. Collecting or exposing bank details is disabled until secure bank-detail storage is implemented.'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[access.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot access this saver'});}
+ const result=await pool.query(`SELECT legal_name,account_name,bank_name,sort_code_ciphertext,account_number_ciphertext
+  FROM kyc_records WHERE user_id=$1 AND tenant_member_id IS NOT NULL AND status='approved'
+  ORDER BY reviewed_at DESC NULLS LAST,created_at DESC LIMIT 1`,[userId]);
+ if(!result.rowCount)throw new AppError({code:'SAVER_BANK_DETAILS_NOT_APPROVED',httpStatus:409,message:'The saver has no Super Admin-approved payout bank details'});
+ const r=result.rows[0];res.json({ok:true,data:{legal_name:r.legal_name,account_name:r.account_name,bank_name:r.bank_name,
+  sort_code:decryptSensitiveField(r.sort_code_ciphertext),account_number:decryptSensitiveField(r.account_number_ciphertext)}});
 }));
 router.post('/branch-admin/payouts/:intentId/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
  const intentId=z.string().uuid().parse(req.params.intentId),file=req.file;
