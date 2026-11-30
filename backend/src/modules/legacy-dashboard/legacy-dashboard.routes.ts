@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
-import { uploadObject, getPresignedDownloadUrl } from '../../utils/s3';
+import { uploadObject, getPresignedDownloadUrl, deleteObject } from '../../utils/s3';
 import { sendSms } from '../../utils/sms';
 import { decryptSensitiveField } from '../../utils/secure-fields';
 import { calculatePayout } from '../payouts/payout-calculator';
@@ -634,6 +634,12 @@ router.post('/branch-admin/payouts/:intentId/retry',requireAuth,asyncRoute(async
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot retry this payout'});}
  if(row.status!=='failed')throw new AppError({code:'INVALID_PAYOUT_TRANSITION',httpStatus:409,message:'Only failed payouts can be retried'});
+ const payout=await pool.query("SELECT id FROM payouts WHERE payout_intent_id=$1",[id]);
+ if(payout.rowCount){
+  const receipts=await pool.query("SELECT id,storage_key FROM receipts WHERE payout_id=$1",[payout.rows[0].id]);
+  for(const receipt of receipts.rows)await deleteObject(receipt.storage_key).catch(()=>undefined);
+  await pool.query("DELETE FROM receipts WHERE payout_id=$1",[payout.rows[0].id]);
+ }
  await pool.query("UPDATE payout_intents SET status='approved' WHERE id=$1",[id]);
  await pool.query("UPDATE payouts SET status='pending',failure_reason=NULL,payment_reference=NULL,paid_at=NULL WHERE payout_intent_id=$1",[id]);
  res.json({ok:true,data:{id,status:'APPROVED'}});
