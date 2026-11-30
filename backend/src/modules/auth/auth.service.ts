@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { env } from '../../config/env';
 import { AppError } from '../../errors/AppError';
 import { sendSms } from '../../utils/sms';
@@ -10,6 +11,7 @@ const hashOtp = (phone: string, code: string): string =>
   createHmac('sha256', env.JWT_ACCESS_SECRET).update(phone).update(':').update(code).digest('hex');
 const accessSecret = env.JWT_ACCESS_SECRET;
 const refreshSecret = env.JWT_REFRESH_SECRET;
+type OtpPurpose = 'phone_verification' | 'password_reset';
 
 function issueAccessToken(user: repo.UserRecord): string {
   return jwt.sign({ role: user.role, phone: user.phone_e164 }, accessSecret, {
@@ -24,26 +26,85 @@ function issueRefreshToken(userId: string): string {
 function publicUser(user: repo.UserRecord) {
   return { id: user.id, fullName: user.full_name, phone: user.phone_e164, email: user.email, role: user.role, phoneVerified: Boolean(user.phone_verified_at) };
 }
-
-export async function requestOtp(phone: string): Promise<{ message: string }> {
-  const code = env.IS_DEVELOPMENT && env.DEV_OTP_OVERRIDE
-    ? env.DEV_OTP_OVERRIDE
-    : String(randomInt(100000, 1000000));
-  if (!/^\d{6}$/.test(code)) throw new AppError({ code: 'OTP_CONFIG_INVALID', httpStatus: 500, message: 'OTP configuration is invalid' });
-  await repo.createOtp(phone, hashOtp(phone, code), new Date(Date.now() + env.OTP_EXPIRY_MINUTES * 60_000));
-  const sent = await sendSms(phone, `Your ROSCA verification code is ${code}. It expires in ${env.OTP_EXPIRY_MINUTES} minutes.`);
-  if (!sent.ok) throw new AppError({ code: 'OTP_DELIVERY_FAILED', httpStatus: 502, message: 'Unable to deliver verification code' });
-  return { message: 'If the phone number can receive messages, a verification code has been sent.' };
-}
-
-export async function verifyOtp(input: { phone: string; code: string }, meta: { userAgent: string | null; ipAddress: string | null }) {
-  const valid = await repo.consumeOtp(input.phone, hashOtp(input.phone, input.code), env.OTP_MAX_ATTEMPTS);
-  if (!valid) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
-  const user = await repo.createUserForVerifiedPhone(input.phone);
+async function issueSession(user: repo.UserRecord, meta: { userAgent: string | null; ipAddress: string | null }) {
   const refreshToken = issueRefreshToken(user.id);
   const expiresAt = new Date(Date.now() + env.JWT_REFRESH_TTL * 1000);
   await repo.createSession({ userId: user.id, refreshTokenHash: hash(refreshToken), expiresAt, ...meta });
   return { accessToken: issueAccessToken(user), refreshToken, expiresIn: env.JWT_ACCESS_TTL, user: publicUser(user) };
+}
+
+export async function requestOtp(phone: string, purpose: OtpPurpose = 'phone_verification'): Promise<{ message: string }> {
+  const existing = await repo.findUserByPhone(phone);
+  if (purpose === 'phone_verification' && existing?.password_hash) {
+    throw new AppError({ code: 'PHONE_ALREADY_REGISTERED', httpStatus: 409, message: 'This phone number already has an account. Please sign in or reset your password.' });
+  }
+  // Do not disclose whether a phone number is registered during recovery.
+  if (purpose === 'password_reset' && (!existing || !existing.password_hash || !existing.phone_verified_at)) {
+    return { message: 'If an eligible account exists for this number, a verification code has been sent.' };
+  }
+  const code = env.IS_DEVELOPMENT && env.DEV_OTP_OVERRIDE
+    ? env.DEV_OTP_OVERRIDE
+    : String(randomInt(100000, 1000000));
+  if (!/^\\d{6}$/.test(code)) throw new AppError({ code: 'OTP_CONFIG_INVALID', httpStatus: 500, message: 'OTP configuration is invalid' });
+  await repo.createOtp(phone, hashOtp(phone, code), new Date(Date.now() + env.OTP_EXPIRY_MINUTES * 60_000), purpose);
+  const label = purpose === 'password_reset' ? 'password reset' : 'phone verification';
+  const sent = await sendSms(phone, `Your ROSCA ${label} code is ${code}. It expires in ${env.OTP_EXPIRY_MINUTES} minutes.`);
+  if (!sent.ok) throw new AppError({ code: 'OTP_DELIVERY_FAILED', httpStatus: 502, message: 'Unable to deliver verification code' });
+  return { message: 'If the phone number can receive messages, a verification code has been sent.' };
+}
+
+export async function verifyOtp(
+  input: { phone: string; code: string; purpose?: OtpPurpose },
+  meta: { userAgent: string | null; ipAddress: string | null },
+) {
+  const purpose = input.purpose ?? 'phone_verification';
+  if (purpose === 'phone_verification') {
+    const existing = await repo.findUserByPhone(input.phone);
+    if (existing?.password_hash) throw new AppError({ code: 'PHONE_ALREADY_REGISTERED', httpStatus: 409, message: 'This phone number already has an account. Please sign in.' });
+  }
+  const valid = await repo.consumeOtp(input.phone, hashOtp(input.phone, input.code), env.OTP_MAX_ATTEMPTS, purpose);
+  if (!valid) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
+  if (purpose === 'password_reset') {
+    const user = await repo.findUserByPhone(input.phone);
+    if (!user?.password_hash || !user.phone_verified_at) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
+    const resetToken = jwt.sign({ typ: 'password_reset', phone: input.phone }, accessSecret, { subject: user.id, expiresIn: '10m' });
+    return { resetToken, expiresIn: 600 };
+  }
+  const user = await repo.createUserForVerifiedPhone(input.phone);
+  return issueSession(user, meta);
+}
+
+export async function login(input: { phone: string; password: string }, meta: { userAgent: string | null; ipAddress: string | null }) {
+  const user = await repo.findUserByPhone(input.phone);
+  if (!user?.password_hash || !user.phone_verified_at || !(await bcrypt.compare(input.password, user.password_hash))) {
+    throw new AppError({ code: 'INVALID_CREDENTIALS', httpStatus: 401, message: 'Phone number or password is incorrect' });
+  }
+  return issueSession(user, meta);
+}
+
+export async function setInitialPassword(userId: string, password: string, meta: { userAgent: string | null; ipAddress: string | null }) {
+  const user = await repo.findUserById(userId);
+  if (!user || !user.phone_verified_at) throw new AppError({ code: 'USER_NOT_FOUND', httpStatus: 404, message: 'Verified account not found' });
+  if (user.password_hash) throw new AppError({ code: 'PASSWORD_ALREADY_SET', httpStatus: 409, message: 'A password already exists. Use password reset to change it.' });
+  const updated = await repo.setPasswordAndRevokeSessions(userId, await bcrypt.hash(password, 12));
+  if (!updated) throw new AppError({ code: 'USER_NOT_FOUND', httpStatus: 404, message: 'User account not found' });
+  return issueSession(updated, meta);
+}
+
+export async function resetPassword(resetToken: string, password: string, meta: { userAgent: string | null; ipAddress: string | null }) {
+  let claims: jwt.JwtPayload;
+  try {
+    const decoded = jwt.verify(resetToken, accessSecret);
+    if (typeof decoded === 'string' || decoded.typ !== 'password_reset' || !decoded.sub || !decoded.phone) throw new Error('Invalid reset token');
+    claims = decoded;
+  } catch {
+    throw new AppError({ code: 'INVALID_RESET_TOKEN', httpStatus: 401, message: 'Password reset session is invalid or expired. Request a new code.' });
+  }
+  const user = await repo.findUserById(claims.sub!);
+  if (!user || user.phone_e164 !== claims.phone || !user.phone_verified_at) throw new AppError({ code: 'INVALID_RESET_TOKEN', httpStatus: 401, message: 'Password reset session is invalid or expired' });
+  const updated = await repo.setPasswordAndRevokeSessions(user.id, await bcrypt.hash(password, 12));
+  if (!updated) throw new AppError({ code: 'USER_NOT_FOUND', httpStatus: 404, message: 'User account not found' });
+  return issueSession(updated, meta);
 }
 
 export async function refreshSession(refreshToken: string) {
