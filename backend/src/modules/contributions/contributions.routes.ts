@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool, withTransaction } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
+import { calculatePayout } from '../payouts/payout-calculator';
 
 const router = Router();
 const recordSchema = z.object({
@@ -60,10 +61,12 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
   const input = statusSchema.parse(req.body);
   const updated = await withTransaction(async (tx) => {
     const found = await tx.query<{
-      id:string;tenant_id:string;period_id:string;branch_id:string;capacity:number;amount_pence:string;status:string;payment_reference:string|null;tenant_member_id:string;user_id:string;
+      id:string;tenant_id:string;period_id:string;branch_id:string;capacity:number;amount_pence:string;status:string;payment_reference:string|null;tenant_member_id:string;user_id:string;period_number:number;configuration_id:string;contribution_amount_pence:string;maintenance_fee_bps:number;
     }>(
-      `SELECT c.id, c.tenant_id, c.period_id, c.tenant_member_id, tm.user_id, t.branch_id, t.capacity, c.amount_pence, c.status, c.payment_reference
+      `SELECT c.id, c.tenant_id, c.period_id, c.tenant_member_id, tm.user_id, t.branch_id, t.capacity, t.configuration_id,
+              cp.period_number,c.amount_pence,c.status,c.payment_reference,cc.contribution_amount_pence,cc.maintenance_fee_bps
        FROM contributions c JOIN tenants t ON t.id = c.tenant_id
+       JOIN circle_configurations cc ON cc.id=t.configuration_id
        JOIN contribution_periods cp ON cp.id = c.period_id
        JOIN tenant_members tm ON tm.id = c.tenant_member_id
        WHERE c.id = $1 FOR UPDATE OF c, cp`,
@@ -148,6 +151,28 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
         "UPDATE contribution_periods SET status = 'open' WHERE tenant_id = $1 AND period_number = (SELECT period_number + 1 FROM contribution_periods WHERE id = $2) AND status = 'scheduled'",
         [contribution.tenant_id, contribution.period_id],
       );
+      const recipient=await tx.query<{id:string}>(
+        `SELECT id FROM tenant_members WHERE tenant_id=$1 AND position=$2
+          AND registration_status='registered' AND onboarding_status='approved' AND verification_status='approved'`,
+        [contribution.tenant_id,contribution.period_number]);
+      if(recipient.rowCount){
+        const calculation=calculatePayout({
+          contributionAmountPence:BigInt(contribution.contribution_amount_pence),
+          configuredCapacity:contribution.capacity,
+          collectionPosition:contribution.period_number,
+          platformFeeBps:BigInt(contribution.maintenance_fee_bps),
+        });
+        await tx.query(`INSERT INTO payout_intents
+          (tenant_id,collection_position,recipient_member_id,gross_pool_pence,tvc_adjustment_pence,
+           amount_after_tvc_pence,platform_fee_bps,platform_fee_pence,net_payout_pence,idempotency_key)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          ON CONFLICT(idempotency_key) DO NOTHING`,
+          [contribution.tenant_id,contribution.period_number,recipient.rows[0].id,
+           calculation.grossPoolPence.toString(),calculation.tvcAdjustmentPence.toString(),
+           calculation.amountAfterTvcPence.toString(),Number(calculation.platformFeeBps),
+           calculation.platformFeePence.toString(),calculation.netPayoutPence.toString(),
+           `payout:${contribution.tenant_id}:${contribution.period_number}`]);
+      }
     }
     return result.rows[0];
   });
