@@ -13,6 +13,7 @@ router.get('/branches',requireAuth,asyncRoute(async(req,res)=>{
  superOnly(req); const {limit,offset}=paging(req);
  const result=await pool.query(
   `SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,
+          COALESCE((SELECT kr.status FROM kyc_records kr WHERE kr.branch_id=b.id AND kr.tenant_member_id IS NULL ORDER BY kr.created_at DESC LIMIT 1),'not_submitted') AS admin_kyc_status,
           (SELECT u.full_name FROM branch_admins ba JOIN users u ON u.id=ba.user_id
            WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) AS admin_name,
           COUNT(DISTINCT cc.id)::int AS configuration_count,
@@ -22,7 +23,7 @@ router.get('/branches',requireAuth,asyncRoute(async(req,res)=>{
    LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
    GROUP BY b.id ORDER BY b.created_at DESC LIMIT $1 OFFSET $2`,[limit,offset]);
  res.json({ok:true,data:result.rows.map(r=>({...r,onboardingStatus:String(r.status).toUpperCase(),
-  contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,
+  contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,adminKycStatus:String(r.admin_kyc_status).toUpperCase(),
   configurationCount:r.configuration_count,tenantCount:r.tenant_count,registeredMembers:r.registered_members})),pagination:{limit,offset}});
 }));
 router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
