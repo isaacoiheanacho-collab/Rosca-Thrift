@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
-const phone = z.string().regex(/^\\+[1-9]\\d{6,14}$/, 'Phone must be in E.164 format');
+const phone = z.string().regex(/^\+[1-9]\d{6,14}$/, 'Phone must be in E.164 format');
 export const passwordSchema = z.string().min(10).max(72)
-  .refine((v) => /\\d/.test(v) && /[^A-Za-z0-9]/.test(v), 'Password must contain at least one number and one symbol')
+  .refine((v) => /\d/.test(v) && /[^A-Za-z0-9]/.test(v), 'Password must contain at least one number and one symbol')
   .refine((v) => Buffer.byteLength(v, 'utf8') <= 72, 'Password is too long');
 
 export const requestOtpSchema = z.object({
@@ -12,7 +12,7 @@ export const requestOtpSchema = z.object({
 
 export const verifyOtpSchema = z.object({
   phone,
-  code: z.string().regex(/^\\d{6}$/, 'OTP must contain six digits'),
+  code: z.string().regex(/^\d{6}$/, 'OTP must contain six digits'),
   purpose: z.enum(['phone_verification', 'password_reset']).default('phone_verification'),
 }).strict();
 
