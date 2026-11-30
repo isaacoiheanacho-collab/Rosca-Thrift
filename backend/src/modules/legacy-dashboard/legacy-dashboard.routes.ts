@@ -8,6 +8,7 @@ import { requireAuth } from '../auth/auth.middleware';
 import { uploadObject } from '../../utils/s3';
 import { sendSms } from '../../utils/sms';
 import { decryptSensitiveField } from '../../utils/secure-fields';
+import { calculatePayout } from '../payouts/payout-calculator';
 
 const router = Router();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
@@ -384,8 +385,10 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
 }));
 router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.contributionId);
- const found=await pool.query(`SELECT c.id,c.status,c.amount_pence,c.tenant_id,c.period_id,t.branch_id,tm.user_id
-  FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=$1`,[id]);
+ const found=await pool.query(`SELECT c.id,c.status,c.amount_pence,c.tenant_id,c.period_id,t.branch_id,t.capacity,t.configuration_id,cp.period_number,tm.user_id,
+   cc.contribution_amount_pence,cc.maintenance_fee_bps
+  FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
+  JOIN contribution_periods cp ON cp.id=c.period_id JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=$1`,[id]);
  const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this contribution'});}
  if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
@@ -393,6 +396,22 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
  await pool.query("UPDATE contributions SET status='reconciled',payment_reference=COALESCE($1,payment_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[reference||null,id]);
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,reference||null]);
+ const count=await pool.query("SELECT COUNT(*)::int AS count FROM contributions WHERE period_id=$1 AND status='reconciled'",[c.period_id]);
+ if(count.rows[0].count===c.capacity){
+  await pool.query("UPDATE contribution_periods SET status='completed' WHERE id=$1",[c.period_id]);
+  await pool.query("UPDATE contribution_periods SET status='open' WHERE tenant_id=$1 AND period_number=$2 AND status='scheduled'",[c.tenant_id,c.period_number+1]);
+  const recipient=await pool.query("SELECT id FROM tenant_members WHERE tenant_id=$1 AND position=$2 AND registration_status='registered' AND onboarding_status='approved' AND verification_status='approved'",[c.tenant_id,c.period_number]);
+  if(recipient.rowCount){
+   const calc=calculatePayout({contributionAmountPence:BigInt(c.contribution_amount_pence),configuredCapacity:c.capacity,
+    collectionPosition:c.period_number,platformFeeBps:BigInt(c.maintenance_fee_bps)});
+   await pool.query(`INSERT INTO payout_intents(tenant_id,collection_position,recipient_member_id,gross_pool_pence,tvc_adjustment_pence,
+    amount_after_tvc_pence,platform_fee_bps,platform_fee_pence,net_payout_pence,idempotency_key)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(idempotency_key) DO NOTHING`,
+    [c.tenant_id,c.period_number,recipient.rows[0].id,calc.grossPoolPence.toString(),calc.tvcAdjustmentPence.toString(),
+     calc.amountAfterTvcPence.toString(),Number(calc.platformFeeBps),calc.platformFeePence.toString(),calc.netPayoutPence.toString(),
+     `payout:${c.tenant_id}:${c.period_number}`]);
+  }
+ }
  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
   VALUES($1,$2,$3,'contribution',$4,'contribution_status_changed',$5,'reconciled')`,[c.branch_id,c.tenant_id,req.auth!.userId,id,c.status]);
  res.json({ok:true,data:{id,status:'CONFIRMED'}});
