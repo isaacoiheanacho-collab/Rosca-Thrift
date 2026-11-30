@@ -11,3 +11,8 @@ export { notificationsRoutes } from './notifications/notifications.routes';
 export { receiptsRoutes } from './receipts/receipts.routes';
 export { statsRoutes } from './stats/stats.routes';
 export { platformSettingsRoutes } from './platform-settings/platform-settings.routes';
+export { renewalsRoutes } from './renewals/renewals.routes';
+export { pushSubscriptionsRoutes } from './push-subscriptions/push-subscriptions.routes';
+export { memberDataRoutes } from './member-data/member-data.routes';
+export { superAdminRoutes } from './super-admin/super-admin.routes';
+export { branchOperationsRoutes } from './branch-operations/branch-operations.routes';

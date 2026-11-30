@@ -8,6 +8,22 @@ const router = Router();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
   (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
 
+router.get('/unread-count', requireAuth, asyncRoute(async (req, res) => {
+  const result = await pool.query(
+    "SELECT COUNT(*)::int AS unread_count FROM notifications WHERE user_id=$1 AND status='sent' AND read_at IS NULL",
+    [req.auth!.userId],
+  );
+  res.json({ ok: true, data: { unreadCount: result.rows[0].unread_count } });
+}));
+
+router.patch('/read-all', requireAuth, asyncRoute(async (req, res) => {
+  const result = await pool.query(
+    "UPDATE notifications SET read_at=NOW() WHERE user_id=$1 AND status='sent' AND read_at IS NULL RETURNING id",
+    [req.auth!.userId],
+  );
+  res.json({ ok: true, data: { markedRead: result.rowCount ?? 0 } });
+}));
+
 router.get('/', requireAuth, asyncRoute(async (req, res) => {
   const limit = z.coerce.number().int().min(1).max(100).default(50).parse(req.query.limit);
   const unreadOnly = req.query.unreadOnly === 'true';

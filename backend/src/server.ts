@@ -13,7 +13,7 @@ import { requestId } from './middleware/requestId';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { generalLimiter, authLimiter } from './middleware/rateLimit';
 import { authRoutes } from './modules/auth/auth.routes';
-import { branchesRoutes, circleConfigurationsRoutes, tenantsRoutes, usersRoutes, contributionsRoutes, payoutsRoutes, kycRoutes, poolAccountsRoutes, ledgerRoutes, notificationsRoutes, receiptsRoutes, statsRoutes, platformSettingsRoutes } from './modules';
+import { branchesRoutes, circleConfigurationsRoutes, tenantsRoutes, usersRoutes, contributionsRoutes, payoutsRoutes, kycRoutes, poolAccountsRoutes, ledgerRoutes, notificationsRoutes, receiptsRoutes, statsRoutes, platformSettingsRoutes, renewalsRoutes, pushSubscriptionsRoutes, memberDataRoutes, superAdminRoutes, branchOperationsRoutes } from './modules';
 
 const app = express();
 
@@ -70,6 +70,11 @@ app.use('/api/branch-admin/stats', statsRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/receipts', receiptsRoutes);
 app.use('/api/branch-admin/tenants', tenantsRoutes);
+app.use('/api/branch-admin/operations', branchOperationsRoutes);
+app.use('/api/saver', memberDataRoutes);
+app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/renewals', renewalsRoutes);
+app.use('/api/push-subscriptions', pushSubscriptionsRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

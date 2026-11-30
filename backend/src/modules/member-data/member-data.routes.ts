@@ -1,0 +1,67 @@
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
+import { pool } from '../../db';
+import { requireAuth } from '../auth/auth.middleware';
+
+const router=Router();
+const asyncRoute=(fn:(req:Request,res:Response)=>Promise<void>)=>(req:Request,res:Response,next:NextFunction)=>{void fn(req,res).catch(next);};
+const pagination=(req:Request)=>({
+ limit:z.coerce.number().int().min(1).max(100).default(50).parse(req.query.limit),
+ offset:z.coerce.number().int().min(0).max(1000000).default(0).parse(req.query.offset)
+});
+
+router.get('/memberships',requireAuth,asyncRoute(async(req,res)=>{
+ const {limit,offset}=pagination(req);
+ const result=await pool.query(
+  `SELECT t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,t.activated_at,t.schedule_start_at,t.schedule_end_at,
+          tm.id AS tenant_member_id,tm.position,tm.registration_status,tm.onboarding_status,tm.verification_status,
+          c.id AS configuration_id,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.max_co_savers,c.duration_periods,c.maintenance_fee_bps,
+          rv.vote AS renewal_vote,t.renewal_deadline_at,t.renewed_to_tenant_id
+   FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id
+   JOIN circle_configurations c ON c.id=t.configuration_id
+   LEFT JOIN tenant_renewal_votes rv ON rv.tenant_id=t.id AND rv.user_id=tm.user_id
+   WHERE tm.user_id=$1 ORDER BY tm.joined_at DESC,t.created_at DESC LIMIT $2 OFFSET $3`,
+  [req.auth!.userId,limit,offset]);
+ res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+}));
+router.get('/contributions',requireAuth,asyncRoute(async(req,res)=>{
+ const {limit,offset}=pagination(req);
+ const result=await pool.query(
+  `SELECT c.id,c.tenant_id,c.period_id,cp.period_number,c.amount_pence,c.status,c.payment_provider,c.payment_reference,c.received_at,c.reconciled_at,c.created_at
+   FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id
+   JOIN contribution_periods cp ON cp.id=c.period_id
+   WHERE tm.user_id=$1 ORDER BY c.created_at DESC,c.id DESC LIMIT $2 OFFSET $3`,
+  [req.auth!.userId,limit,offset]);
+ res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+}));
+router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
+ const {limit,offset}=pagination(req);
+ const result=await pool.query(
+  `SELECT lt.id,lt.tenant_id,lt.transaction_type,lt.amount_pence,lt.currency,lt.reference_type,lt.reference_id,
+          lt.external_reference,lt.status,lt.occurred_at
+   FROM ledger_transactions lt
+   WHERE
+    (lt.reference_type='contribution' AND EXISTS(
+      SELECT 1 FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id
+      WHERE c.id=lt.reference_id AND tm.user_id=$1))
+    OR
+    (lt.reference_type='payout_intent' AND EXISTS(
+      SELECT 1 FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
+      WHERE pi.id=lt.reference_id AND tm.user_id=$1))
+   ORDER BY lt.occurred_at DESC,lt.id DESC LIMIT $2 OFFSET $3`,
+  [req.auth!.userId,limit,offset]);
+ res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+}));
+router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
+ const {limit,offset}=pagination(req);
+ const result=await pool.query(
+  `SELECT pi.id,pi.tenant_id,pi.collection_position,pi.gross_pool_pence,pi.tvc_adjustment_pence,
+          pi.amount_after_tvc_pence,pi.platform_fee_bps,pi.platform_fee_pence,pi.net_payout_pence,
+          pi.status,pi.approved_at,pi.created_at,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at
+   FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
+   LEFT JOIN payouts p ON p.payout_intent_id=pi.id
+   WHERE tm.user_id=$1 ORDER BY pi.created_at DESC,pi.id DESC LIMIT $2 OFFSET $3`,
+  [req.auth!.userId,limit,offset]);
+ res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+}));
+export {router as memberDataRoutes};

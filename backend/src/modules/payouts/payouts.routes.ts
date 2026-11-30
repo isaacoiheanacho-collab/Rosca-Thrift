@@ -192,6 +192,19 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
            VALUES ($1, $2, $3, 'tenant', $2, 'tenure_completed', 'active', 'completed', $4::jsonb)`,
           [intent.branch_id, intent.tenant_id, req.auth!.userId, JSON.stringify({ paidPositions: paidCount.rows[0].count })],
         );
+        await tx.query("UPDATE tenants SET status = 'renewal_voting' WHERE id = $1 AND status = 'completed'", [intent.tenant_id]);
+        await tx.query(
+          `INSERT INTO notifications (user_id, tenant_id, channel, notification_type, payload, status, sent_at)
+           SELECT user_id, $1, 'in_app', 'tenant.renewal_vote_requested', $2::jsonb, 'sent', NOW()
+           FROM tenant_members WHERE tenant_id = $1 AND registration_status = 'registered'`,
+          [intent.tenant_id, JSON.stringify({ tenantId: intent.tenant_id, voteOptions: ['continue', 'end'] })],
+        );
+        await tx.query(
+          `INSERT INTO lifecycle_events
+            (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state)
+           VALUES ($1, $2, $3, 'tenant', $2, 'renewal_voting_opened', 'completed', 'renewal_voting')`,
+          [intent.branch_id, intent.tenant_id, req.auth!.userId],
+        );
       }
     }
     if (input.status === 'reversed') {
