@@ -285,7 +285,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
     AND ($4::text IS NULL OR ($4='pending' AND kr.status IN('pending','submitted','under_review')) OR kr.status=$4)
    ORDER BY kr.submitted_at DESC NULLS LAST LIMIT $5 OFFSET $6`,[branchId,tenantId,configurationId,requestedStatus,limit,offset]);
  const submissions=await Promise.all(result.rows.map(async r=>({...r,
-  status:['pending','submitted','under_review'].includes(String(r.status).toLowerCase())?'PENDING':String(r.status).toUpperCase(),
+  status:['pending','submitted'].includes(String(r.status).toLowerCase())?'PENDING':String(r.status).toLowerCase()==='under_review'?'UNDER_REVIEW':String(r.status).toUpperCase(),
   fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
   configurationName:r.configuration_name,tenantName:r.configuration_name,legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,createdAt:r.submitted_at,updatedAt:r.reviewed_at})));
  res.json({ok:true,data:{submissions,total:result.rowCount,limit,offset}});
