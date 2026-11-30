@@ -177,7 +177,7 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
   payoutIntent:myPayout?{id:myPayout.id,recipientSlot:myPayout.position,recipientName:myPayout.full_name,
    isMyTurn:Number(myPayout.position)===Number(me.position),grossPence:myPayout.gross_pool_pence,
    tvcAdjustmentPence:myPayout.tvc_adjustment_pence,potAfterTvcPence:myPayout.amount_after_tvc_pence,
-   platformFeePence:myPayout.platform_fee_pence,netAmountPence:myPayout.net_payout_pence,
+   platformFeeBps:myPayout.platform_fee_bps,platformFeePence:myPayout.platform_fee_pence,netAmountPence:myPayout.net_payout_pence,
    netAmountGbp:(Number(myPayout.net_payout_pence)/100).toFixed(2)}:null
  }});
 }));
