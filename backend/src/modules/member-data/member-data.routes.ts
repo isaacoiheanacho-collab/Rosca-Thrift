@@ -59,8 +59,8 @@ router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
       WHERE pi.id=lt.reference_id AND tm.user_id=$1))
    ORDER BY lt.occurred_at DESC,lt.id DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
- res.json({ok:true,data:result.rows.map(r=>({...r,entryType:r.transaction_type==='contribution_received'?'CREDIT':'DEBIT',
-  amountPence:r.amount_pence,reference:r.external_reference||String(r.reference_type)+':'+String(r.reference_id),
+ res.json({ok:true,data:result.rows.map(r=>({...r,entryType:['contribution_received','payout_reversal','platform_fee_reversal'].includes(r.transaction_type)?'CREDIT':'DEBIT',
+  amountPence:Math.abs(Number(r.amount_pence)),reference:r.external_reference||String(r.reference_type)+':'+String(r.reference_id),
   createdAt:r.occurred_at,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.cycle})),pagination:{limit,offset}});
 }));
 router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
