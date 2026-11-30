@@ -14,14 +14,30 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
 
 router.get('/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
-    `SELECT id, full_name, phone_e164, email, role, phone_verified_at, created_at
-     FROM users WHERE id = $1`, [req.auth!.userId],
+    `SELECT u.id, u.full_name, u.phone_e164, u.email,
+            CASE WHEN u.role = 'MEMBER' THEN 'SAVER' ELSE u.role END AS role,
+            u.phone_verified_at, u.created_at,
+            CASE
+              WHEN u.role = 'BRANCH_ADMIN' THEN (
+                SELECT ba.branch_id FROM branch_admins ba
+                WHERE ba.user_id = u.id AND ba.status = 'active'
+                ORDER BY ba.created_at ASC LIMIT 1
+              )
+              WHEN u.role = 'MEMBER' THEN (
+                SELECT t.branch_id FROM tenant_members tm
+                JOIN tenants t ON t.id = tm.tenant_id
+                WHERE tm.user_id = u.id AND tm.registration_status = 'registered'
+                ORDER BY tm.joined_at DESC LIMIT 1
+              )
+              ELSE NULL
+            END AS branch_id
+     FROM users u WHERE u.id = $1`, [req.auth!.userId],
   );
   if (!result.rowCount) throw new AppError({ code: 'USER_NOT_FOUND', httpStatus: 404, message: 'User account not found' });
   const user = result.rows[0];
   res.json({ ok: true, data: {
     id: user.id, fullName: user.full_name, phone: user.phone_e164, email: user.email,
-    role: user.role, phoneVerified: Boolean(user.phone_verified_at), createdAt: user.created_at,
+    role: user.role, branchId: user.branch_id, phoneVerified: Boolean(user.phone_verified_at), createdAt: user.created_at,
   }});
 }));
 
@@ -37,7 +53,7 @@ router.patch('/me', requireAuth, asyncRoute(async (req, res) => {
   const user = result.rows[0];
   res.json({ ok: true, data: {
     id: user.id, fullName: user.full_name, phone: user.phone_e164, email: user.email,
-    role: user.role, phoneVerified: Boolean(user.phone_verified_at),
+    role: user.role === 'MEMBER' ? 'SAVER' : user.role, phoneVerified: Boolean(user.phone_verified_at),
   }});
 }));
 
