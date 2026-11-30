@@ -715,7 +715,7 @@ router.post('/super-admin/branch-pool-account/:branchId/reject',requireAuth,asyn
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
  const result=await pool.query(`UPDATE kyc_records SET status='rejected',reviewed_at=NOW(),reviewed_by_user_id=$1
-  WHERE branch_id=$2 AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
+  WHERE branch_id=$2 AND tenant_member_id IS NULL AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_KYC_NOT_FOUND',httpStatus:404,message:'No pending Branch Admin KYC submission was found'});
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
   VALUES($1,$2,'branch_kyc',$3,'branch_kyc_rejected','submitted','rejected',$4::jsonb)`,
