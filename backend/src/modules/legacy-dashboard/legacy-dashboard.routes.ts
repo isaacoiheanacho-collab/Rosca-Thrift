@@ -225,4 +225,58 @@ router.post('/tenants/me/renewal/vote',requireAuth,asyncRoute(async(req,res)=>{
  res.json({ok:true,data:{vote:saved.rows[0].vote}});
 }));
 
+
+router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
+ const branchId=await branchForUser(req);
+ const status=req.query.status?String(req.query.status).toLowerCase():null;
+ const tenantId=req.query.tenantId?z.string().uuid().parse(req.query.tenantId):null;
+ const result=await pool.query(`SELECT kr.id,kr.user_id,kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,
+   kr.submitted_at,kr.reviewed_at,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
+   c.name AS configuration_name
+   FROM kyc_records kr JOIN users u ON u.id=kr.user_id JOIN tenant_members tm ON tm.id=kr.tenant_member_id
+   JOIN tenants t ON t.id=tm.tenant_id JOIN circle_configurations c ON c.id=t.configuration_id
+   WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.id=$2)
+    AND ($3::text IS NULL OR kr.status=$3)
+   ORDER BY kr.submitted_at DESC NULLS LAST LIMIT 500`,[branchId,tenantId,status]);
+ res.json({ok:true,data:{submissions:result.rows.map(r=>({...r,status:String(r.status).toUpperCase(),
+  fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
+  configurationName:r.configuration_name,createdAt:r.submitted_at,updatedAt:r.reviewed_at})),total:result.rowCount}});
+}));
+async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|'rejected'){
+ const id=z.string().uuid().parse(req.params.id);
+ const reason=decision==='rejected'?z.string().trim().min(5).max(500).parse(req.body.reason):null;
+ const result=await pool.query(`SELECT kr.id,kr.status,kr.tenant_member_id,t.id AS tenant_id,t.branch_id,kr.user_id
+  FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
+ const row=result.rows[0];if(!row)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){
+  const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);
+  if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot review this KYC submission'});
+ }
+ if(!['submitted','under_review'].includes(row.status))throw new AppError({code:'KYC_ALREADY_REVIEWED',httpStatus:409,message:'This KYC submission has already been decided'});
+ const next=decision==='rejected'?'rejected':'under_review';
+ await pool.query(`UPDATE kyc_records SET status=$1,reviewed_at=CASE WHEN $1='rejected' THEN NOW() ELSE NULL END,
+  reviewed_by_user_id=CASE WHEN $1='rejected' THEN $2 ELSE NULL END WHERE id=$3`,[next,req.auth!.userId,id]);
+ if(decision==='rejected')await pool.query("UPDATE tenant_members SET onboarding_status='rejected' WHERE id=$1",[row.tenant_member_id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,$3,'kyc_record',$4,'kyc_branch_reviewed',$5,$6,$7::jsonb)`,
+  [row.branch_id,row.tenant_id,req.auth!.userId,id,row.status,next,JSON.stringify({reason})]);
+ res.json({ok:true,data:{id,status:next.toUpperCase()}});
+}
+router.patch('/branch-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'under_review');}));
+router.patch('/branch-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'rejected');}));
+router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{
+ if(req.auth!.role!=='SUPER_ADMIN')throw new AppError({code:'SUPER_ADMIN_REQUIRED',httpStatus:403,message:'Only a Super Admin can confirm KYC'});
+ const id=z.string().uuid().parse(req.params.id);
+ const row=await pool.query(`SELECT kr.id,kr.status,kr.tenant_member_id,t.id AS tenant_id,t.branch_id
+  FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
+ if(!row.rowCount)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
+ if(row.rows[0].status!=='under_review')throw new AppError({code:'BRANCH_REVIEW_REQUIRED',httpStatus:409,message:'Branch Admin review must be completed first'});
+ await pool.query("UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1 WHERE id=$2",[req.auth!.userId,id]);
+ await pool.query("UPDATE tenant_members SET onboarding_status='approved',verification_status='approved',verified_at=NOW() WHERE id=$1",[row.rows[0].tenant_member_id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
+  VALUES($1,$2,$3,'kyc_record',$4,'kyc_super_admin_confirmed','under_review','approved')`,
+  [row.rows[0].branch_id,row.rows[0].tenant_id,req.auth!.userId,id]);
+ res.json({ok:true,data:{id,status:'APPROVED'}});
+}));
+
 export { router as legacyDashboardRoutes };
