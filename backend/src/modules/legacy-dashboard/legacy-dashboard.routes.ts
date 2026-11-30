@@ -451,13 +451,20 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
  await uploadObject(key,file.buffer,file.mimetype);
  try{
   const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,payment_reference)
-   VALUES($1,$2,$3,$4,$5,'manual',$6) ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET payment_reference=EXCLUDED.payment_reference
+   VALUES($1,$2,$3,$4,$5,'manual',$6)
+   ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',payment_reference=EXCLUDED.payment_reference,
+    received_at=NULL,reconciled_at=NULL,created_at=NOW()
+   WHERE contributions.status IN('pending','failed')
    RETURNING id,tenant_id,period_id,tenant_member_id,amount_pence,status`,
    [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),String(req.body.claimedReference||'').slice(0,160)||null]);
+  if(!created.rowCount)throw new AppError({code:'CONTRIBUTION_ALREADY_CONFIRMED',httpStatus:409,message:'This contribution has already been confirmed and cannot be resubmitted'});
+  const oldReceipts=await pool.query("SELECT id,storage_key FROM receipts WHERE contribution_id=$1",[created.rows[0].id]);
+  for(const oldReceipt of oldReceipts.rows)await deleteObject(oldReceipt.storage_key).catch(()=>undefined);
+  await pool.query("DELETE FROM receipts WHERE contribution_id=$1",[created.rows[0].id]);
   const receipt=await pool.query("INSERT INTO receipts(contribution_id,storage_key,content_type,uploaded_by_user_id) VALUES($1,$2,$3,$4) RETURNING id,created_at",
    [created.rows[0].id,key,file.mimetype,req.auth!.userId]);
   res.status(201).json({ok:true,data:{contribution:created.rows[0],receipt:receipt.rows[0]}});
- }catch(error){throw error;}
+ }catch(error){await deleteObject(key).catch(()=>undefined);throw error;}
 }));
 router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.contributionId);
