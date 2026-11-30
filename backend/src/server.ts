@@ -13,6 +13,7 @@ import { requestId } from './middleware/requestId';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { generalLimiter, authLimiter } from './middleware/rateLimit';
 import { authRoutes } from './modules/auth/auth.routes';
+import { legacyDashboardRoutes } from './modules/legacy-dashboard/legacy-dashboard.routes';
 import { processPushQueue } from './utils/push';
 import { branchesRoutes, circleConfigurationsRoutes, tenantsRoutes, usersRoutes, contributionsRoutes, payoutsRoutes, kycRoutes, poolAccountsRoutes, ledgerRoutes, notificationsRoutes, receiptsRoutes, statsRoutes, platformSettingsRoutes, renewalsRoutes, pushSubscriptionsRoutes, memberDataRoutes, superAdminRoutes, branchOperationsRoutes, consentsRoutes } from './modules';
 
@@ -55,6 +56,7 @@ app.get('/', (_req: Request, res: Response) => {
 });
 
 app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api', legacyDashboardRoutes);
 app.use('/api/branches', branchesRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/consents', consentsRoutes);
