@@ -110,10 +110,10 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
   const updated = await withTransaction(async (tx) => {
     const found = await tx.query<{
       id:string;tenant_id:string;branch_id:string;status:string;net_payout_pence:string;capacity:number;
-      platform_fee_pence:string;recipient_member_id:string;
+      platform_fee_pence:string;recipient_member_id:string;renewed_to_tenant_id:string|null;
     }>(
       `SELECT pi.id, pi.tenant_id, t.branch_id, t.capacity, pi.status, pi.net_payout_pence,
-              pi.platform_fee_pence, pi.recipient_member_id
+              pi.platform_fee_pence, pi.recipient_member_id, t.renewed_to_tenant_id
        FROM payout_intents pi JOIN tenants t ON t.id = pi.tenant_id
        WHERE pi.id = $1 FOR UPDATE OF pi, t`,
       [intentId],
@@ -128,6 +128,9 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
       (input.status === 'paid' && intent.status === 'approved') ||
       (input.status === 'reversed' && intent.status === 'paid');
     if (!allowed) throw new AppError({ code: 'INVALID_PAYOUT_TRANSITION', httpStatus: 409, message: `Cannot move payout from ${intent.status} to ${input.status}` });
+    if (input.status === 'reversed' && intent.renewed_to_tenant_id) {
+      throw new AppError({ code: 'RENEWED_CYCLE_EXISTS', httpStatus: 409, message: 'A payout cannot be reversed after the circle has renewed; resolve the new cycle separately' });
+    }
     if (input.status === 'paid' && !input.paymentReference) {
       throw new AppError({ code: 'PAYMENT_REFERENCE_REQUIRED', httpStatus: 400, message: 'A payment reference is required to confirm payout' });
     }
@@ -224,7 +227,8 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
           [intent.branch_id, intent.tenant_id, BigInt(intent.platform_fee_pence).toString(), intent.id, input.paymentReference ?? null],
         );
       }
-      await tx.query("UPDATE tenants SET status = 'active' WHERE id = $1 AND status = 'completed'", [intent.tenant_id]);
+      await tx.query("UPDATE tenants SET status = 'active' WHERE id = $1 AND status IN ('completed', 'renewal_voting')", [intent.tenant_id]);
+      await tx.query('DELETE FROM tenant_renewal_votes WHERE tenant_id = $1', [intent.tenant_id]);
       await tx.query(
         `INSERT INTO lifecycle_events
           (branch_id, tenant_id, actor_user_id, entity_type, entity_id, event_type, previous_state, new_state)
