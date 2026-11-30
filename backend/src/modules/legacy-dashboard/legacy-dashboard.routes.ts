@@ -157,7 +157,7 @@ async function currentSaverTenant(userId:string){
 router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
  if(!me){res.json({ok:true,data:null});return;}
- const [members,payouts,periods]=await Promise.all([
+ const [,payouts,periods]=await Promise.all([
   pool.query(`SELECT tm.id,tm.position,u.full_name,tm.user_id,COALESCE(c.amount_pence,0)::text AS contribution_amount_pence,c.status AS contribution_status
     FROM tenant_members tm JOIN users u ON u.id=tm.user_id
     LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(SELECT id FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number LIMIT 1)
@@ -745,7 +745,7 @@ router.get('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,r
  superAdminOnly(req);
  res.json({ok:true,data:null});
 }));
-router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,_res)=>{
  superAdminOnly(req);
  throw new AppError({code:'MAINTENANCE_ACCOUNT_RETIRED',httpStatus:409,message:'Platform fees are now withheld automatically from each payout. Configure the fee percentage under Platform Settings.'});
 }));
@@ -820,8 +820,9 @@ router.get('/branch-admin/contributions/tenants/:tenantId/reminder-preview',requ
  const branchId=tenant.rows[0].branch_id;
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[branchId,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot send reminders for this circle'});}
  const result=await reminderRecipients(tenantId,branchId);
- const reason=tenant.rows[0].status!=='active'?'TENANT_NOT_ACTIVE':result.rowCount===0?'NO_OUTSTANDING_MEMBERS':null;
- res.json({ok:true,data:{tenantId,recipientCount:result.rowCount,eligibleCount:result.rowCount,canSend:result.rowCount>0,reason,
+ const recipientCount=result.rowCount??result.rows.length;
+ const reason=tenant.rows[0].status!=='active'?'TENANT_NOT_ACTIVE':recipientCount===0?'NO_OUTSTANDING_MEMBERS':null;
+ res.json({ok:true,data:{tenantId,recipientCount,eligibleCount:recipientCount,canSend:recipientCount>0,reason,
   recipients:result.rows.map(r=>({userId:r.user_id,name:r.full_name,phone:r.phone_e164,periodNumber:r.period_number}))}});
 }));
 router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,asyncRoute(async(req,res)=>{
@@ -842,10 +843,10 @@ router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,a
  }
  res.json({ok:true,data:{sent:result.rowCount,smsSent,smsFailed}});
 }));
-router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,asyncRoute(async(req,res)=>{
+router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,asyncRoute(async(_req,_res)=>{
  throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts; a separate fee receipt is no longer required.'});
 }));
-router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(async(req,res)=>{
+router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(async(req,_res)=>{
  superAdminOnly(req);
  throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts and cannot be separately approved.'});
 }));
