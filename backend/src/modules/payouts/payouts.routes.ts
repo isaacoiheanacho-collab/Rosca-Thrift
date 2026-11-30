@@ -152,6 +152,14 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
        })],
     );
 
+    if (input.status === 'approved') {
+      await tx.query(
+        `INSERT INTO payouts (payout_intent_id, status)
+         VALUES ($1, 'pending')
+         ON CONFLICT (payout_intent_id) DO UPDATE SET status = 'pending'`,
+        [intentId],
+      );
+    }
     if (input.status === 'paid' || input.status === 'failed') {
       await tx.query(
         `INSERT INTO payouts (payout_intent_id, status, payment_provider, payment_reference, paid_at)
