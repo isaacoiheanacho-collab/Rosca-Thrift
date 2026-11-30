@@ -521,21 +521,30 @@ router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=
 }));
 router.get('/super-admin/tenants/:tenantId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
- const result=await pool.query(`SELECT t.*,b.name AS branch_name,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.maintenance_fee_bps
+ const result=await pool.query(`SELECT t.*,b.name AS branch_name,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.maintenance_fee_bps,
+  (SELECT COALESCE(MAX(period_number) FILTER(WHERE status='open'),MAX(period_number),1) FROM contribution_periods WHERE tenant_id=t.id) AS current_cycle,
+  (SELECT COUNT(*)::int FROM tenant_members WHERE tenant_id=t.id AND registration_status='registered') AS member_count,
+  (SELECT COUNT(*)::int FROM payout_intents WHERE tenant_id=t.id AND status='paid') AS total_payouts,
+  (SELECT COALESCE(SUM(net_payout_pence),0)::text FROM payout_intents WHERE tenant_id=t.id AND status='paid') AS total_payouts_pence
   FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id WHERE t.id=$1`,[id]);
  if(!result.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
- res.json({ok:true,data:result.rows[0]});
+ const r=result.rows[0];res.json({ok:true,data:{...r,status:String(r.status).toUpperCase(),currentCycle:r.current_cycle,
+  memberCount:r.member_count,totalPayouts:r.total_payouts,totalPayoutsPence:r.total_payouts_pence,
+  branchName:r.branch_name,configurationName:r.configuration_name,memberCapacity:r.capacity}});
 }));
 router.get('/super-admin/tenants/:tenantId/members',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
  const result=await pool.query(`SELECT tm.id,tm.user_id,tm.position,u.full_name,u.phone_e164,tm.onboarding_status,tm.verification_status,
-  COALESCE(c.status,'pending') AS contribution_status,c.amount_pence::text AS contribution_amount_pence
+  COALESCE(c.status,'pending') AS contribution_status,c.amount_pence::text AS contribution_amount_pence,cp.due_at,
+  EXISTS(SELECT 1 FROM receipts rr WHERE rr.contribution_id=c.id) AS has_receipt
   FROM tenant_members tm JOIN users u ON u.id=tm.user_id
-  LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(SELECT id FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number DESC LIMIT 1)
+  LEFT JOIN LATERAL(SELECT c.id,c.status,c.amount_pence,c.period_id FROM contributions c
+    WHERE c.tenant_member_id=tm.id AND c.tenant_id=$1 ORDER BY c.created_at DESC LIMIT 1) c ON TRUE
+  LEFT JOIN contribution_periods cp ON cp.id=c.period_id
   WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[id]);
  res.json({ok:true,data:{members:result.rows.map(r=>({...r,fullName:r.full_name,slotNumber:r.position,
-  intentState:r.contribution_status==='received'||r.contribution_status==='reconciled'?'CONFIRMED':'PENDING',
-  contributionAmountPence:r.contribution_amount_pence}))}});
+  intentState:r.contribution_status==='received'||r.contribution_status==='reconciled'?'CONFIRMED':r.contribution_status==='failed'?'REJECTED':'PENDING',
+  contributionAmountPence:r.contribution_amount_pence,hasReceipt:Boolean(r.has_receipt),intentDeadlineAt:r.due_at}))}});
 }));
 router.patch('/super-admin/branches/:branchId/onboarding/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
