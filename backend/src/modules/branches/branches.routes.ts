@@ -91,6 +91,15 @@ router.get('/:branchId/admins',requireAuth,asyncRoute(async(req,res)=>{
  FROM branch_admins ba JOIN users u ON u.id=ba.user_id WHERE ba.branch_id=$1 ORDER BY ba.created_at`,[id]);
  res.json({ok:true,data:result.rows});
 }));
+router.post('/:branchId/admins',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ const phone=z.string().regex(/^\\+[1-9]\\d{6,14}$/).parse(req.body.phone);
+ const user=await pool.query("SELECT id,role FROM users WHERE phone_e164=$1",[phone]);
+ if(!user.rowCount)throw new AppError({code:'ADMIN_USER_NOT_FOUND',httpStatus:404,message:'That phone number is not registered yet. Ask the person to create an account first.'});
+ await pool.query("INSERT INTO branch_admins(branch_id,user_id,status) VALUES($1,$2,'active') ON CONFLICT(branch_id,user_id) DO UPDATE SET status='active'",[id,user.rows[0].id]);
+ if(user.rows[0].role!=='SUPER_ADMIN')await pool.query("UPDATE users SET role='BRANCH_ADMIN',updated_at=NOW() WHERE id=$1",[user.rows[0].id]);
+ res.status(201).json({ok:true,data:{userId:user.rows[0].id,status:'active'}});
+}));
 router.patch('/:branchId/admins/:userId',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId),userId=z.string().uuid().parse(req.params.userId);
  await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
