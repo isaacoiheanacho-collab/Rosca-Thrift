@@ -107,4 +107,14 @@ router.get('/branch-admin/payouts', requireAuth, asyncRoute(async(req,res)=>{
   })),total:result.rowCount}});
 }));
 
+
+router.get('/branch-admin/circle-configurations', requireAuth, asyncRoute(async(req,res)=>{
+  const branchId=await branchForUser(req);
+  const result=await pool.query(`SELECT id,branch_id,name,contribution_amount_pence,frequency,max_co_savers,collection_positions,duration_periods,status,public_join_enabled,maintenance_fee_bps,created_at
+    FROM circle_configurations WHERE branch_id=$1 ORDER BY created_at DESC`,[branchId]);
+  res.json({ok:true,data:result.rows.map(r=>({...r,branchId:r.branch_id,contributionAmountPence:r.contribution_amount_pence,
+    contributionFrequency:String(r.frequency).toUpperCase(),memberCapacity:r.max_co_savers,capacity:r.max_co_savers,
+    durationPeriods:r.duration_periods,maintenanceFeeBps:r.maintenance_fee_bps,publicJoinEnabled:r.public_join_enabled}))});
+}));
+
 export { router as legacyDashboardRoutes };
