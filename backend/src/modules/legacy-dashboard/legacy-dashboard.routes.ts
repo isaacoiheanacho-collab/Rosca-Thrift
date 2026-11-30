@@ -439,4 +439,69 @@ router.get('/saver/pool-account',requireAuth,asyncRoute(async(req,res)=>{
  const row=result.rows[0];res.json({ok:true,data:row?{status:'APPROVED',account_holder_name:row.account_name,bank_name:row.provider,account_number:row.masked_account_identifier}:null});
 }));
 
+
+router.get('/users/admin/savers',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,
+  b.name AS branch_name,c.name AS tenant_name,t.id AS tenant_id,tm.position,
+  kr.status AS kyc_status
+  FROM users u LEFT JOIN LATERAL(
+   SELECT tm.tenant_id,tm.position FROM tenant_members tm WHERE tm.user_id=u.id AND tm.registration_status='registered'
+   ORDER BY tm.joined_at DESC LIMIT 1) latest ON TRUE
+  LEFT JOIN tenant_members tm ON tm.user_id=u.id AND tm.tenant_id=latest.tenant_id
+  LEFT JOIN tenants t ON t.id=tm.tenant_id LEFT JOIN branches b ON b.id=t.branch_id
+  LEFT JOIN circle_configurations c ON c.id=t.configuration_id
+  LEFT JOIN LATERAL(SELECT status FROM kyc_records k WHERE k.user_id=u.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
+  WHERE u.role='MEMBER' OR tm.id IS NOT NULL ORDER BY u.created_at DESC LIMIT 1000`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,full_name:r.full_name,phone:r.phone_e164,
+  kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED'}))});
+}));
+router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.saverId);
+ const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,kr.status AS kyc_status,
+  kr.provider,kr.provider_reference,kr.submitted_at,kr.reviewed_at,
+  t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,tm.position,
+  b.name AS branch_name,c.name AS tenant_name
+  FROM users u LEFT JOIN LATERAL(SELECT * FROM kyc_records k WHERE k.user_id=u.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
+  LEFT JOIN LATERAL(SELECT * FROM tenant_members m WHERE m.user_id=u.id AND m.registration_status='registered' ORDER BY joined_at DESC LIMIT 1) tm ON TRUE
+  LEFT JOIN tenants t ON t.id=tm.tenant_id LEFT JOIN branches b ON b.id=t.branch_id
+  LEFT JOIN circle_configurations c ON c.id=t.configuration_id WHERE u.id=$1`,[id]);
+ if(!result.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
+ const r=result.rows[0];res.json({ok:true,data:{...r,full_name:r.full_name,kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED',
+  tenant:{id:r.tenant_id,name:r.tenant_name,status:r.tenant_status?String(r.tenant_status).toUpperCase():null,position:r.position}}});
+}));
+router.get('/super-admin/tenants/:tenantId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
+ const result=await pool.query(`SELECT t.*,b.name AS branch_name,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.maintenance_fee_bps
+  FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id WHERE t.id=$1`,[id]);
+ if(!result.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
+ res.json({ok:true,data:result.rows[0]});
+}));
+router.get('/super-admin/tenants/:tenantId/members',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
+ const result=await pool.query(`SELECT tm.id,tm.user_id,tm.position,u.full_name,u.phone_e164,tm.onboarding_status,tm.verification_status,
+  COALESCE(c.status,'pending') AS contribution_status,c.amount_pence::text AS contribution_amount_pence
+  FROM tenant_members tm JOIN users u ON u.id=tm.user_id
+  LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(SELECT id FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number DESC LIMIT 1)
+  WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[id]);
+ res.json({ok:true,data:{members:result.rows.map(r=>({...r,fullName:r.full_name,slotNumber:r.position,
+  intentState:r.contribution_status==='received'||r.contribution_status==='reconciled'?'CONFIRMED':'PENDING',
+  contributionAmountPence:r.contribution_amount_pence}))}});
+}));
+router.patch('/super-admin/branches/:branchId/onboarding/approve',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query("UPDATE branches SET status='active' WHERE id=$1 RETURNING id,name,slug,status",[id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+ res.json({ok:true,data:result.rows[0]});
+}));
+router.patch('/super-admin/branches/:branchId/onboarding/reject',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const result=await pool.query("UPDATE branches SET status='inactive' WHERE id=$1 RETURNING id,name,slug,status",[id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,'branch',$1,'branch_onboarding_rejected','pending','inactive',$3::jsonb)`,[id,req.auth!.userId,JSON.stringify({reason})]);
+ res.json({ok:true,data:result.rows[0]});
+}));
+
 export { router as legacyDashboardRoutes };
