@@ -45,7 +45,7 @@ export async function requestOtp(phone: string, purpose: OtpPurpose = 'phone_ver
   const code = env.IS_DEVELOPMENT && env.DEV_OTP_OVERRIDE
     ? env.DEV_OTP_OVERRIDE
     : String(randomInt(100000, 1000000));
-  if (!/^\\d{6}$/.test(code)) throw new AppError({ code: 'OTP_CONFIG_INVALID', httpStatus: 500, message: 'OTP configuration is invalid' });
+  if (!/^\d{6}$/.test(code)) throw new AppError({ code: 'OTP_CONFIG_INVALID', httpStatus: 500, message: 'OTP configuration is invalid' });
   await repo.createOtp(phone, hashOtp(phone, code), new Date(Date.now() + env.OTP_EXPIRY_MINUTES * 60_000), purpose);
   const label = purpose === 'password_reset' ? 'password reset' : 'phone verification';
   const sent = await sendSms(phone, `Your ROSCA ${label} code is ${code}. It expires in ${env.OTP_EXPIRY_MINUTES} minutes.`);
