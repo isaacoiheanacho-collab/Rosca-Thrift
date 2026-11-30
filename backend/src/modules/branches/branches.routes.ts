@@ -73,7 +73,9 @@ async function requireBranchAdmin(branchId:string,userId:string,role:string){
  if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You do not administer this branch'});
 }
 router.get('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
- const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ const id=z.string().uuid().parse(req.params.branchId);
+ if(req.auth!.role==='BRANCH_ADMIN'||req.auth!.role==='SUPER_ADMIN')await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ else {const member=await pool.query(`SELECT 1 FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id WHERE t.branch_id=$1 AND tm.user_id=$2 AND tm.registration_status='registered' LIMIT 1`,[id,req.auth!.userId]);if(!member.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot view this branch'});}
  const result=await pool.query('SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,pc.about_text,pc.terms_text,pc.privacy_text FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id WHERE b.id=$1',[id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
  const row=result.rows[0];
