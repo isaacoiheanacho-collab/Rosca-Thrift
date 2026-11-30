@@ -22,7 +22,7 @@ router.get('/branches',requireAuth,asyncRoute(async(req,res)=>{
    FROM branches b LEFT JOIN circle_configurations cc ON cc.branch_id=b.id
    LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
    GROUP BY b.id ORDER BY b.created_at DESC LIMIT $1 OFFSET $2`,[limit,offset]);
- res.json({ok:true,data:result.rows.map(r=>({...r,onboardingStatus:String(r.status).toUpperCase(),
+ res.json({ok:true,data:result.rows.map(r=>({...r,onboardingStatus:r.status==='active'?'APPROVED':r.status==='rejected'?'REJECTED':r.status==='pending'?'PENDING':String(r.status).toUpperCase(),
   contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,adminKycStatus:String(r.admin_kyc_status).toUpperCase(),
   configurationCount:r.configuration_count,tenantCount:r.tenant_count,registeredMembers:r.registered_members})),pagination:{limit,offset}});
 }));
