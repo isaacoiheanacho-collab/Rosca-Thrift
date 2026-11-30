@@ -45,6 +45,7 @@ export async function processPushQueue():Promise<void>{
      notificationId:item.notification_id,
      url:'/saver/dashboard.html'
     });
+    let deliveryFailure:string|null=null;
     for(const sub of subscriptions.rows){
      try{
       await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},payload,{TTL:60*60});
@@ -53,10 +54,12 @@ export async function processPushQueue():Promise<void>{
       if(code===404||code===410){
        await pool.query('DELETE FROM push_subscriptions WHERE id=$1',[sub.id]);
       }else{
+       deliveryFailure=error instanceof Error?error.message:'Web Push delivery failed';
        logger.warn({subscriptionId:sub.id,statusCode:code,error:String(error)},'Web Push delivery failed');
       }
      }
     }
+    if(deliveryFailure)throw new Error(deliveryFailure);
     await pool.query("UPDATE push_notification_queue SET status='sent',processed_at=NOW(),last_error=NULL WHERE id=$1",[item.queue_id]);
    }catch(error){
     await pool.query(
