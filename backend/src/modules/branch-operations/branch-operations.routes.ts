@@ -15,7 +15,9 @@ async function assertBranch(branchId:string,userId:string,role:string){
 router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
  const q=querySchema.parse(req.query); await assertBranch(q.branchId,req.auth!.userId,req.auth!.role);
  const result=await pool.query(
-  `SELECT t.id,t.branch_id,t.configuration_id,t.tenant_sequence,t.capacity,t.status,t.activated_at,t.schedule_start_at,t.schedule_end_at,
+  `SELECT t.id,t.branch_id,t.configuration_id,t.tenant_sequence,t.capacity,t.status,t.activated_at,t.schedule_start_at,t.schedule_end_at,t.created_at,
+          COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
+            (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
           c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.duration_periods,c.maintenance_fee_bps,
           COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS occupied_positions,
           COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved' AND tm.verification_status='approved')::int AS verified_members
