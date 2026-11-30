@@ -701,4 +701,24 @@ router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(as
  throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts and cannot be separately approved.'});
 }));
 
+
+router.get('/branch-admin/tenants/:tenantId/members',requireAuth,asyncRoute(async(req,res)=>{
+ const tenantId=z.string().uuid().parse(req.params.tenantId);
+ const result=await pool.query(`SELECT t.branch_id,tm.id,tm.user_id,tm.position,tm.registration_status,tm.onboarding_status,tm.verification_status,
+  u.full_name,u.phone_e164,u.email,kr.status AS kyc_status
+  FROM tenants t JOIN tenant_members tm ON tm.tenant_id=t.id JOIN users u ON u.id=tm.user_id
+  LEFT JOIN LATERAL(SELECT status FROM kyc_records WHERE tenant_member_id=tm.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
+  WHERE t.id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[tenantId]);
+ if(!result.rowCount) {
+  const exists=await pool.query("SELECT id,branch_id FROM tenants WHERE id=$1",[tenantId]);
+  if(!exists.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
+  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[exists.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot view this circle'});}
+  res.json({ok:true,data:[]});return;
+ }
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[result.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot view this circle'});}
+ res.json({ok:true,data:result.rows.map(r=>({...r,fullName:r.full_name,phone:r.phone_e164,
+  slotNumber:r.position,status:r.verification_status==='approved'?'ACTIVE':String(r.onboarding_status).toUpperCase(),
+  kycStatus:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED'}))});
+}));
+
 export { router as legacyDashboardRoutes };
