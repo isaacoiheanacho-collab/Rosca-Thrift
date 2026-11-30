@@ -276,7 +276,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
  const configurationId=req.query.configurationId?z.string().uuid().parse(req.query.configurationId):null;
  const limit=z.coerce.number().int().min(1).max(100).default(100).parse(req.query.limit);
  const offset=z.coerce.number().int().min(0).max(1000000).default(0).parse(req.query.offset);
- const result=await pool.query(`SELECT kr.id,kr.user_id,kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,
+ const result=await pool.query(`SELECT COUNT(*) OVER()::int AS total_count,kr.id,kr.user_id,kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,
    kr.submitted_at,kr.reviewed_at,kr.legal_name,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.selfie_storage_key,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
    c.name AS configuration_name
    FROM kyc_records kr JOIN users u ON u.id=kr.user_id JOIN tenant_members tm ON tm.id=kr.tenant_member_id
@@ -288,7 +288,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
   status:['pending','submitted'].includes(String(r.status).toLowerCase())?'PENDING':String(r.status).toLowerCase()==='under_review'?'UNDER_REVIEW':String(r.status).toUpperCase(),
   fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
   configurationName:r.configuration_name,tenantName:r.configuration_name,legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,createdAt:r.submitted_at,updatedAt:r.reviewed_at})));
- res.json({ok:true,data:{submissions,total:result.rowCount,limit,offset}});
+ res.json({ok:true,data:{submissions,total:Number(result.rows[0]?.total_count||0),limit,offset}});
 }));
 async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|'rejected'){
  const id=z.string().uuid().parse(req.params.id);
