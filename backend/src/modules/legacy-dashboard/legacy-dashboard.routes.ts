@@ -591,4 +591,50 @@ router.patch('/branch-admin/branches/:branchId/content',requireAuth,asyncRoute(a
  const row=result.rows[0];res.json({ok:true,data:{aboutText:row.about_text,branchTerms:row.terms_text,branchPrivacy:row.privacy_text,updatedAt:row.updated_at}});
 }));
 
+
+router.get('/branch-admin/payouts/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+ await branchForUser(req);
+ res.json({ok:true,data:null});
+}));
+router.get('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ res.json({ok:true,data:null});
+}));
+router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ throw new AppError({code:'MAINTENANCE_ACCOUNT_RETIRED',httpStatus:409,message:'Platform fees are now withheld automatically from each payout. Configure the fee percentage under Platform Settings.'});
+}));
+router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const state=String(req.query.state||'ALL').toUpperCase();
+ const result=await pool.query(`SELECT pi.id,pi.tenant_id,pi.collection_position,pi.platform_fee_bps,pi.platform_fee_pence,
+  pi.status,t.branch_id,b.name AS branch_name,c.name AS configuration_name
+  FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id JOIN branches b ON b.id=t.branch_id
+  JOIN circle_configurations c ON c.id=t.configuration_id
+  WHERE pi.platform_fee_pence>0 AND ($1='ALL' OR ($1='PENDING' AND pi.status IN('pending','approved')) OR ($1='CONFIRMED' AND pi.status='paid'))
+  ORDER BY pi.created_at DESC LIMIT 500`,[state]);
+ res.json({ok:true,data:{intents:result.rows.map(r=>({...r,branchName:r.branch_name,tenantName:r.configuration_name,
+  feeAmountPence:r.platform_fee_pence,state:r.status==='paid'?'CONFIRMED':String(r.status).toUpperCase()})),total:result.rowCount}});
+}));
+router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const result=await pool.query(`SELECT p.branch_id,b.name AS branch_name,p.provider,p.account_name,p.masked_account_identifier,p.status,p.created_at
+  FROM pool_account_references p JOIN branches b ON b.id=p.branch_id ORDER BY p.created_at DESC LIMIT 500`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:r.status==='active'?'APPROVED':'REJECTED',branch_name:r.branch_name,
+  bank_name:r.provider,account_holder_name:r.account_name,account_number:r.masked_account_identifier}))});
+}));
+router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query("UPDATE pool_account_references SET status='active' WHERE branch_id=$1 RETURNING id,branch_id,status",[id]);
+ res.json({ok:true,data:result.rows});
+}));
+router.post('/super-admin/branch-pool-account/:branchId/reject',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const result=await pool.query("UPDATE pool_account_references SET status='inactive' WHERE branch_id=$1 RETURNING id,branch_id,status",[id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
+  VALUES($1,$2,'branch_pool_account',$1,'branch_pool_account_rejected','inactive',$3::jsonb)`,[id,req.auth!.userId,JSON.stringify({reason})]);
+ res.json({ok:true,data:result.rows});
+}));
+
 export { router as legacyDashboardRoutes };
