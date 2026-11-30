@@ -39,3 +39,19 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx
   ON push_subscriptions(user_id, created_at DESC);
+
+-- Existing fully paid cycles are also eligible to enter the member vote.
+WITH newly_opened AS (
+  UPDATE tenants t
+  SET status = 'renewal_voting'
+  WHERE t.status = 'completed'
+    AND (SELECT COUNT(*) FROM payout_intents pi
+         WHERE pi.tenant_id = t.id AND pi.status = 'paid') = t.capacity
+  RETURNING t.id
+)
+INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+SELECT tm.user_id, n.id, 'in_app', 'tenant.renewal_vote_requested',
+       jsonb_build_object('tenantId', n.id, 'voteOptions', jsonb_build_array('continue','end')),
+       'sent', NOW()
+FROM newly_opened n
+JOIN tenant_members tm ON tm.tenant_id = n.id AND tm.registration_status = 'registered';
