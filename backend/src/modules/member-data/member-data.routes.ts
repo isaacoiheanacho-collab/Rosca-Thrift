@@ -14,7 +14,7 @@ router.get('/memberships',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
  const result=await pool.query(
   `SELECT t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,t.activated_at,t.schedule_start_at,t.schedule_end_at,b.name AS branch_name,
-          tm.id AS tenant_member_id,tm.position,tm.registration_status,tm.onboarding_status,tm.verification_status,
+          tm.id AS tenant_member_id,tm.position,tm.registration_status,tm.onboarding_status,tm.verification_status,tm.joined_at,
           c.id AS configuration_id,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.max_co_savers,c.duration_periods,c.maintenance_fee_bps,
           rv.vote AS renewal_vote,t.renewal_deadline_at,t.renewed_to_tenant_id
    FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id
