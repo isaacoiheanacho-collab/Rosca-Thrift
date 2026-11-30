@@ -798,10 +798,19 @@ router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(asy
 router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const result=await pool.query(`UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1
-  WHERE branch_id=$2 AND tenant_member_id IS NULL AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
+  WHERE branch_id=$2 AND tenant_member_id IS NULL AND status IN('submitted','under_review')
+  RETURNING id,status,bank_name,account_name,account_number_ciphertext`,[req.auth!.userId,id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_KYC_NOT_FOUND',httpStatus:404,message:'No pending Branch Admin KYC submission was found'});
+ const approved=result.rows[0];
+ const accountNumber=decryptSensitiveField(approved.account_number_ciphertext);
+ await pool.query("UPDATE pool_account_references SET status='inactive' WHERE branch_id=$1 AND status='active'",[id]);
+ await pool.query(`INSERT INTO pool_account_references(branch_id,provider,external_account_reference,account_name,masked_account_identifier,status)
+  VALUES($1,$2,$3,$4,$5,'active')
+  ON CONFLICT(branch_id,provider,external_account_reference) DO UPDATE SET
+   account_name=EXCLUDED.account_name,masked_account_identifier=EXCLUDED.masked_account_identifier,status='active'`,
+  [id,approved.bank_name,'manual:'+approved.id,approved.account_name,'••••'+accountNumber.slice(-4)]);
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
-  VALUES($1,$2,'branch_kyc',$3,'branch_kyc_approved','submitted','approved')`,[id,req.auth!.userId,result.rows[0].id]);
+  VALUES($1,$2,'branch_kyc',$3,'branch_kyc_approved','submitted','approved')`,[id,req.auth!.userId,approved.id]);
  res.json({ok:true,data:{branchId:id,kyc:result.rows[0]}});
 }));
 router.post('/super-admin/branch-pool-account/:branchId/reject',requireAuth,asyncRoute(async(req,res)=>{
