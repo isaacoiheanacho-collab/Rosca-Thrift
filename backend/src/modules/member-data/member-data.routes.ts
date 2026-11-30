@@ -42,8 +42,9 @@ router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
  const result=await pool.query(
   `SELECT lt.id,lt.tenant_id,lt.transaction_type,lt.amount_pence,lt.currency,lt.reference_type,lt.reference_id,
-          lt.external_reference,lt.status,lt.occurred_at
-   FROM ledger_transactions lt
+          lt.external_reference,lt.status,lt.occurred_at,cc.name AS tenant_name,t.tenant_sequence
+   FROM ledger_transactions lt JOIN tenants t ON t.id=lt.tenant_id
+   JOIN circle_configurations cc ON cc.id=t.configuration_id
    WHERE
     (lt.reference_type='contribution' AND EXISTS(
       SELECT 1 FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id
@@ -54,7 +55,9 @@ router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
       WHERE pi.id=lt.reference_id AND tm.user_id=$1))
    ORDER BY lt.occurred_at DESC,lt.id DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
- res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+ res.json({ok:true,data:result.rows.map(r=>({...r,entryType:r.transaction_type==='contribution_received'?'CREDIT':'DEBIT',
+  amountPence:r.amount_pence,reference:r.external_reference||String(r.reference_type)+':'+String(r.reference_id),
+  createdAt:r.occurred_at,tenantName:r.tenant_name,tenure:r.tenant_sequence})),pagination:{limit,offset}});
 }));
 router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
