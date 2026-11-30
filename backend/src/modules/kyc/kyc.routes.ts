@@ -20,8 +20,8 @@ const submitSchema = z.object({
   legalName: z.string().trim().min(2).max(160),
   accountName: z.string().trim().min(2).max(160),
   bankName: z.string().trim().min(2).max(80),
-  accountNumber: z.string().regex(/^\\d{8}$/),
-  sortCode: z.string().regex(/^\\d{6}$/),
+  accountNumber: z.string().regex(/^\d{8}$/),
+  sortCode: z.string().regex(/^\d{6}$/),
 }).strict();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
   (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
