@@ -309,6 +309,59 @@ router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res
 
 
 function superAdminOnly(req:Request){if(req.auth!.role!=='SUPER_ADMIN')throw new AppError({code:'SUPER_ADMIN_REQUIRED',httpStatus:403,message:'Only a Super Admin can access this resource'});}
+router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const months=z.coerce.number().int().min(1).max(36).default(12).parse(req.query.months);
+ const result=await pool.query(`SELECT to_char(m.month_start,'YYYY-MM') AS month,
+   COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_paid_pence
+  FROM generate_series(date_trunc('month',NOW())-make_interval(months=>$1::int-1),date_trunc('month',NOW()),interval '1 month') m(month_start)
+  LEFT JOIN payout_intents pi ON date_trunc('month',pi.created_at)=m.month_start
+  GROUP BY m.month_start ORDER BY m.month_start`,[months]);
+ res.json({ok:true,data:result.rows.map(r=>({month:r.month,feesPaidPence:r.fees_paid_pence,feesGbp:(Number(r.fees_paid_pence)/100).toFixed(2)}))});
+}));
+router.get('/super-admin/stats/fees-by-branch',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const result=await pool.query(`SELECT b.id AS branch_id,b.name AS branch_name,
+  COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_paid_pence
+  FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id
+  LEFT JOIN payout_intents pi ON pi.tenant_id=t.id
+  GROUP BY b.id,b.name ORDER BY SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid') DESC NULLS LAST,b.name`);
+ res.json({ok:true,data:result.rows.map(r=>({branchId:r.branch_id,branchName:r.branch_name,feesPaidPence:r.fees_paid_pence}))});
+}));
+router.get('/super-admin/branches/:branchId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query(`SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,
+  u.full_name AS admin_name,COALESCE(kr.status,'not_submitted') AS admin_kyc_status
+  FROM branches b LEFT JOIN LATERAL(SELECT user_id FROM branch_admins WHERE branch_id=b.id AND status='active' ORDER BY created_at LIMIT 1) ba ON TRUE
+  LEFT JOIN users u ON u.id=ba.user_id
+  LEFT JOIN LATERAL(SELECT status FROM kyc_records WHERE branch_id=b.id AND tenant_member_id IS NULL ORDER BY created_at DESC LIMIT 1) kr ON TRUE
+  WHERE b.id=$1`,[id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+ const r=result.rows[0];res.json({ok:true,data:{...r,adminName:r.admin_name,contactEmail:r.contact_email,
+  onboardingStatus:r.status==='active'?'APPROVED':r.status==='rejected'?'REJECTED':'PENDING',
+  adminKycStatus:String(r.admin_kyc_status).toUpperCase()}});
+}));
+router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const result=await pool.query(`SELECT t.id,c.name AS name,b.name AS branch_name,u.full_name AS admin_name,
+  t.status,t.tenant_sequence AS current_tenure,t.capacity,
+  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
+   (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+  (SELECT COUNT(*)::int FROM tenant_members WHERE tenant_id=t.id AND registration_status='registered') AS member_count
+  FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
+  LEFT JOIN LATERAL(SELECT ba.user_id FROM branch_admins ba WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) ba ON TRUE
+  LEFT JOIN users u ON u.id=ba.user_id ORDER BY t.created_at DESC LIMIT 1000`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,status:String(r.status).toUpperCase()}))});
+}));
+router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query(`SELECT t.id,c.name AS name,t.status,t.tenant_sequence AS current_tenure,t.capacity,
+  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
+   (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+  (SELECT COUNT(*)::int FROM tenant_members WHERE tenant_id=t.id AND registration_status='registered') AS member_count
+  FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id WHERE t.branch_id=$1 ORDER BY t.created_at DESC LIMIT 500`,[id]);
+ res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,status:String(r.status).toUpperCase(),currentCycle:r.current_cycle,memberCount:r.member_count}))}});
+}));
 router.get('/super-admin/stats',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
  const [branches,tenants,members,contributions,payouts,kyc]=await Promise.all([
