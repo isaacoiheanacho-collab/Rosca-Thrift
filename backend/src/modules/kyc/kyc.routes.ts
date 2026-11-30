@@ -44,7 +44,7 @@ router.post('/', requireAuth, upload.single('selfie'), asyncRoute(async (req, re
   if (input.legalName.trim().toLowerCase() !== String(user.rows[0].full_name).trim().toLowerCase()) {
     throw new AppError({code:'KYC_LEGAL_NAME_MISMATCH',httpStatus:400,message:'Legal name must match the verified account name'});
   }
-  if (input.accountName.trim().toLowerCase() !== input.legalName.trim().toLowerCase()) {
+  if (req.auth!.role !== 'BRANCH_ADMIN' && input.accountName.trim().toLowerCase() !== input.legalName.trim().toLowerCase()) {
     throw new AppError({code:'KYC_ACCOUNT_NAME_MISMATCH',httpStatus:400,message:'Payout account name must match the legal name'});
   }
   let branchId:string,tenantMemberId:string|null=null,existingBranchKycId:string|null=null;
