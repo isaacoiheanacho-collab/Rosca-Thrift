@@ -31,7 +31,7 @@ async function branchForUser(req: Request): Promise<string> {
 router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
   const branchId = await branchForUser(req);
   const configurationId = req.query.configurationId ? z.string().uuid().parse(req.query.configurationId) : null;
-  const [tenants, members, kyc, contributions, payouts] = await Promise.all([
+  const [tenants, members, kyc, contributions, payouts, contributionsByTenant] = await Promise.all([
     pool.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER(WHERE status='active')::int AS active
       FROM tenants WHERE branch_id=$1 AND ($2::uuid IS NULL OR configuration_id=$2)`, [branchId, configurationId]),
     pool.query(`SELECT COUNT(*)::int AS total FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id
@@ -46,12 +46,20 @@ router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
       COALESCE(SUM(pi.net_payout_pence) FILTER(WHERE pi.status='paid' AND date_trunc('month',p.paid_at)=date_trunc('month',NOW())),0)::numeric / 100 AS this_month
       FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id LEFT JOIN payouts p ON p.payout_intent_id=pi.id
       WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.configuration_id=$2)`, [branchId, configurationId]),
+    pool.query(`SELECT c.tenant_id,cc.name AS tenant_name,COUNT(*)::int AS count,
+      COALESCE(SUM(c.amount_pence),0)::text AS total_pence
+      FROM contributions c JOIN tenants t ON t.id=c.tenant_id
+      JOIN circle_configurations cc ON cc.id=t.configuration_id
+      WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.configuration_id=$2)
+        AND c.status IN('received','reconciled')
+      GROUP BY c.tenant_id,cc.name ORDER BY cc.name,t.tenant_sequence`,[branchId,configurationId]),
   ]);
   res.json({ ok: true, data: {
     tenants: tenants.rows[0],
     members: { total: members.rows[0].total, kycPending: kyc.rows[0].pending },
     contributions: { pendingConfirmation: contributions.rows[0].pending, thisMonthGbp: Number(contributions.rows[0].this_month || 0).toFixed(2) },
     payouts: { pendingFees: 0, pendingConfirmation: payouts.rows[0].pending, thisMonthGbp: Number(payouts.rows[0].this_month || 0).toFixed(2) },
+    contributionsByTenant: contributionsByTenant.rows.map(r=>({tenantId:r.tenant_id,tenantName:r.tenant_name,count:r.count,totalPence:r.total_pence})),
   }});
 }));
 
