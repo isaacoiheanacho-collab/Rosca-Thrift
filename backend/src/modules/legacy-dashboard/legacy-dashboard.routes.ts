@@ -619,10 +619,14 @@ router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
 }));
 router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
- const result=await pool.query(`SELECT p.branch_id,b.name AS branch_name,p.provider,p.account_name,p.masked_account_identifier,p.status,p.created_at
-  FROM pool_account_references p JOIN branches b ON b.id=p.branch_id ORDER BY p.created_at DESC LIMIT 500`);
- res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:r.status==='active'?'APPROVED':'REJECTED',branch_name:r.branch_name,
-  bank_name:r.provider,account_holder_name:r.account_name,account_number:r.masked_account_identifier}))});
+ const result=await pool.query(`SELECT kr.id AS kyc_id,kr.branch_id,b.name AS branch_name,kr.legal_name,kr.account_name,
+  kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.status,kr.submitted_at,kr.reviewed_at
+  FROM kyc_records kr JOIN branches b ON b.id=kr.branch_id
+  WHERE kr.branch_id IS NOT NULL ORDER BY kr.submitted_at DESC LIMIT 500`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:String(r.status).toUpperCase(),branch_name:r.branch_name,
+  account_holder_name:r.account_name,bank_name:r.bank_name,
+  sort_code:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
+  account_number:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null}))});
 }));
 router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
