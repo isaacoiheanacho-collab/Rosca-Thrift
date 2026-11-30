@@ -141,11 +141,15 @@ router.get('/branch-admin/payouts', requireAuth, asyncRoute(async(req,res)=>{
 
 router.get('/branch-admin/circle-configurations', requireAuth, asyncRoute(async(req,res)=>{
   const branchId=await branchForUser(req);
-  const result=await pool.query(`SELECT id,branch_id,name,contribution_amount_pence,frequency,max_co_savers,collection_positions,duration_periods,status,public_join_enabled,maintenance_fee_bps,created_at
-    FROM circle_configurations WHERE branch_id=$1 ORDER BY created_at DESC`,[branchId]);
+  const result=await pool.query(`SELECT cc.id,cc.branch_id,cc.name,cc.contribution_amount_pence,cc.frequency,cc.max_co_savers,
+    cc.collection_positions,cc.duration_periods,cc.status,cc.public_join_enabled,cc.maintenance_fee_bps,cc.created_at,
+    COUNT(t.id)::int AS tenant_count,COUNT(t.id) FILTER(WHERE t.status='filling')::int AS filling_count
+    FROM circle_configurations cc LEFT JOIN tenants t ON t.configuration_id=cc.id
+    WHERE cc.branch_id=$1 GROUP BY cc.id ORDER BY cc.created_at DESC`,[branchId]);
   res.json({ok:true,data:result.rows.map(r=>({...r,branchId:r.branch_id,contributionAmountPence:r.contribution_amount_pence,
     contributionFrequency:String(r.frequency).toUpperCase(),memberCapacity:r.max_co_savers,capacity:r.max_co_savers,
-    durationPeriods:r.duration_periods,maintenanceFeeBps:r.maintenance_fee_bps,publicJoinEnabled:r.public_join_enabled}))});
+    collectionPositions:r.collection_positions,durationPeriods:r.duration_periods,tenantCount:r.tenant_count,fillingCount:r.filling_count,
+    maintenanceFeeBps:r.maintenance_fee_bps,publicJoinEnabled:r.public_join_enabled}))});
 }));
 
 
