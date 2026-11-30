@@ -23,7 +23,7 @@ router.get('/branches',requireAuth,asyncRoute(async(req,res)=>{
    LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
    GROUP BY b.id ORDER BY b.created_at DESC LIMIT $1 OFFSET $2`,[limit,offset]);
  res.json({ok:true,data:result.rows.map(r=>({...r,onboardingStatus:r.status==='active'?'APPROVED':r.status==='rejected'?'REJECTED':r.status==='pending'?'PENDING':String(r.status).toUpperCase(),
-  contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,adminKycStatus:String(r.admin_kyc_status).toUpperCase(),
+  contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,adminKycStatus:['submitted','under_review'].includes(String(r.admin_kyc_status).toLowerCase())?'PENDING':String(r.admin_kyc_status).toUpperCase(),
   configurationCount:r.configuration_count,tenantCount:r.tenant_count,registeredMembers:r.registered_members})),pagination:{limit,offset}});
 }));
 router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
@@ -44,7 +44,7 @@ router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
    GROUP BY t.id,b.name,c.name,u.full_name ORDER BY t.created_at DESC LIMIT $2 OFFSET $3`,
   [status,limit,offset]);
  res.json({ok:true,data:result.rows.map(r=>({...r,name:r.configuration_name,branchName:r.branch_name,
-  current_cycle:r.current_cycle,current_tenure:r.tenant_sequence,member_count:r.occupied_positions})),pagination:{limit,offset}});
+  status:String(r.status).toUpperCase(),current_cycle:r.current_cycle,current_tenure:r.tenant_sequence,member_count:r.occupied_positions})),pagination:{limit,offset}});
 }));
 router.get('/analytics',requireAuth,asyncRoute(async(req,res)=>{
  superOnly(req);
