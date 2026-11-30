@@ -363,7 +363,7 @@ router.get('/super-admin/branches/:branchId',requireAuth,asyncRoute(async(req,re
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
  const r=result.rows[0];res.json({ok:true,data:{...r,adminName:r.admin_name,contactEmail:r.contact_email,
   onboardingStatus:r.status==='active'?'APPROVED':r.status==='rejected'?'REJECTED':'PENDING',
-  adminKycStatus:String(r.admin_kyc_status).toUpperCase()}});
+  adminKycStatus:['submitted','under_review'].includes(String(r.admin_kyc_status).toLowerCase())?'PENDING':String(r.admin_kyc_status).toUpperCase()}});
 }));
 router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
@@ -410,15 +410,27 @@ router.get('/super-admin/stats/analytics',requireAuth,asyncRoute(async(req,res)=
  const [contrib,payout,branches,activity]=await Promise.all([
   pool.query("SELECT COUNT(*)::int AS count,COALESCE(SUM(amount_pence),0)::numeric/100 AS gbp FROM contributions WHERE status IN('received','reconciled')"),
   pool.query("SELECT COUNT(*)::int AS count,COALESCE(SUM(net_payout_pence),0)::numeric/100 AS gbp FROM payout_intents WHERE status='paid'"),
-  pool.query(`SELECT b.id,b.name,COUNT(DISTINCT t.id)::int AS tenants,COUNT(DISTINCT c.id)::int AS contributions
+  pool.query(`SELECT b.name,COALESCE(SUM(c.amount_pence) FILTER(WHERE c.status IN('received','reconciled')),0)::numeric/100 AS total_gbp,
+    COUNT(DISTINCT c.id) FILTER(WHERE c.status IN('received','reconciled'))::int AS contribution_count
    FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN contributions c ON c.tenant_id=t.id
-   GROUP BY b.id ORDER BY contributions DESC LIMIT 10`),
-  pool.query("SELECT event_type,entity_type,created_at FROM lifecycle_events ORDER BY created_at DESC LIMIT 20")
+   GROUP BY b.id,b.name ORDER BY total_gbp DESC LIMIT 10`),
+  pool.query(`SELECT * FROM (
+    SELECT 'Contribution'::text AS type,u.full_name AS name,COALESCE(c.payment_reference,c.id::text) AS reference,
+      c.amount_pence::numeric/100 AS amount_gbp,COALESCE(c.reconciled_at,c.received_at,c.created_at) AS date
+    FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id JOIN users u ON u.id=tm.user_id
+    WHERE c.status IN('received','reconciled')
+    UNION ALL
+    SELECT 'Payout'::text AS type,u.full_name AS name,COALESCE(p.payment_reference,pi.id::text) AS reference,
+      pi.net_payout_pence::numeric/100 AS amount_gbp,COALESCE(p.paid_at,p.created_at) AS date
+    FROM payouts p JOIN payout_intents pi ON pi.id=p.payout_intent_id
+    JOIN tenant_members tm ON tm.id=pi.recipient_member_id JOIN users u ON u.id=tm.user_id
+    WHERE p.status='paid'
+  ) activity ORDER BY date DESC LIMIT 20`)
  ]);
  res.json({ok:true,data:{totalContributionsGbp:Number(contrib.rows[0].gbp).toFixed(2),totalContributionsCount:contrib.rows[0].count,
   totalPayoutsGbp:Number(payout.rows[0].gbp).toFixed(2),totalPayoutsCount:payout.rows[0].count,
-  topBranches:branches.rows,recentActivity:activity.rows.map(a=>({type:a.entity_type==='contribution'?'Contribution':a.entity_type,
-   description:a.event_type,createdAt:a.created_at}))}});
+  topBranches:branches.rows.map(r=>({name:r.name,totalGbp:Number(r.total_gbp).toFixed(2),count:r.contribution_count})),
+  recentActivity:activity.rows.map(r=>({type:r.type,name:r.name,reference:r.reference,amountGbp:Number(r.amount_gbp).toFixed(2),date:r.date}))}});
 }));
 router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const months=z.coerce.number().int().min(1).max(24).default(6).parse(req.query.months);
