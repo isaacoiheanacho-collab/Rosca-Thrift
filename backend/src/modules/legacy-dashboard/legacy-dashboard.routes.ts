@@ -298,7 +298,7 @@ router.get('/super-admin/stats',requireAuth,asyncRoute(async(req,res)=>{
    COALESCE(SUM(platform_fee_pence) FILTER(WHERE status='paid'),0)::numeric/100 AS total_fees_gbp FROM payout_intents`),
   pool.query("SELECT COUNT(*)::int AS pending FROM kyc_records WHERE status IN('submitted','under_review')")
  ]);
- res.json({ok:true,data:{branches:branches.rows[0],tenants:tenants.rows[0],members:members.rows[0],
+ res.json({ok:true,data:{branches:{...branches.rows[0],pendingKyc:kyc.rows[0].pending},tenants:tenants.rows[0],members:members.rows[0],
   contributions:{thisMonthGbp:Number(contributions.rows[0].this_month_gbp||0).toFixed(2)},
   payouts:{pendingFees:payouts.rows[0].pending_fees,thisMonthGbp:Number(payouts.rows[0].this_month_gbp||0).toFixed(2)},
   kyc:{pending:kyc.rows[0].pending}}});
