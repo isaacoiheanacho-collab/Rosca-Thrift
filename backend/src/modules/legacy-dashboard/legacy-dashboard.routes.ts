@@ -484,7 +484,7 @@ router.get('/users/admin/savers',requireAuth,asyncRoute(async(req,res)=>{
 }));
 router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.saverId);
- const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,kr.status AS kyc_status,
+ const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,kr.id AS kyc_id,kr.status AS kyc_status,
   kr.provider,kr.provider_reference,kr.submitted_at,kr.reviewed_at,
   t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,tm.position,
   b.name AS branch_name,c.name AS tenant_name
@@ -493,7 +493,7 @@ router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=
   LEFT JOIN tenants t ON t.id=tm.tenant_id LEFT JOIN branches b ON b.id=t.branch_id
   LEFT JOIN circle_configurations c ON c.id=t.configuration_id WHERE u.id=$1`,[id]);
  if(!result.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
- const r=result.rows[0];res.json({ok:true,data:{...r,full_name:r.full_name,kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED',
+ const r=result.rows[0];res.json({ok:true,data:{...r,full_name:r.full_name,kyc_id:r.kyc_id,kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED',
   tenant:{id:r.tenant_id,name:r.tenant_name,status:r.tenant_status?String(r.tenant_status).toUpperCase():null,position:r.position}}});
 }));
 router.get('/super-admin/tenants/:tenantId',requireAuth,asyncRoute(async(req,res)=>{
@@ -743,6 +743,23 @@ router.get('/branch-admin/tenants/:tenantId/members',requireAuth,asyncRoute(asyn
  res.json({ok:true,data:result.rows.map(r=>({...r,fullName:r.full_name,phone:r.phone_e164,
   slotNumber:r.position,status:r.verification_status==='approved'?'ACTIVE':String(r.onboarding_status).toUpperCase(),
   kycStatus:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED'}))});
+}));
+
+
+router.patch('/super-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.id);
+ const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const row=await pool.query(`SELECT kr.status,kr.tenant_member_id,t.branch_id,t.id AS tenant_id
+  FROM kyc_records kr LEFT JOIN tenant_members tm ON tm.id=kr.tenant_member_id
+  LEFT JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
+ if(!row.rowCount)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
+ if(row.rows[0].status!=='under_review')throw new AppError({code:'BRANCH_REVIEW_REQUIRED',httpStatus:409,message:'Branch Admin review must be completed first'});
+ await pool.query("UPDATE kyc_records SET status='rejected',reviewed_at=NOW(),reviewed_by_user_id=$1 WHERE id=$2",[req.auth!.userId,id]);
+ if(row.rows[0].tenant_member_id)await pool.query("UPDATE tenant_members SET onboarding_status='rejected',verification_status='rejected',verified_at=NULL WHERE id=$1",[row.rows[0].tenant_member_id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,$3,'kyc_record',$4,'kyc_super_admin_rejected','under_review','rejected',$5::jsonb)`,
+  [row.rows[0].branch_id,row.rows[0].tenant_id,req.auth!.userId,id,JSON.stringify({reason})]);
+ res.json({ok:true,data:{id,status:'REJECTED'}});
 }));
 
 export { router as legacyDashboardRoutes };
