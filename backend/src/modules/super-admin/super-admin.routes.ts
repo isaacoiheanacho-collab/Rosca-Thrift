@@ -60,7 +60,7 @@ router.patch('/branches/:branchId/status',requireAuth,asyncRoute(async(req,res)=
   const result=await pool.query('UPDATE branches SET status=$1 WHERE id=$2 RETURNING id,name,slug,status',[input.status,branchId]);
   await pool.query(
    `INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,old_state,new_state,metadata)
-    VALUES($1,$2,'branch',$1,'branch_status_changed',$3,$4,$5::jsonb)\`,
+    VALUES($1,$2,'branch',$1,'branch_status_changed',$3,$4,$5::jsonb)`,
    [branchId,req.auth!.userId,current.rows[0].status,input.status,JSON.stringify({reason:input.reason})]
   );
   return result.rows[0];
