@@ -576,7 +576,7 @@ router.post('/branch-admin/payouts/:intentId/receipt',requireAuth,legacyReceiptU
 }));
 router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.intentId);
- const found=await pool.query(`SELECT pi.*,t.branch_id,p.id AS payout_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id
+ const found=await pool.query(`SELECT pi.*,t.branch_id,t.capacity,t.status AS tenant_status,p.id AS payout_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id
   LEFT JOIN payouts p ON p.payout_intent_id=pi.id WHERE pi.id=$1`,[id]);
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this payout'});}
@@ -588,9 +588,25 @@ router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(asy
  await pool.query("UPDATE payouts SET status='paid',payment_provider='manual',payment_reference=$1,paid_at=NOW() WHERE payout_intent_id=$2",[reference,id]);
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'payout_paid',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.net_payout_pence),id,reference]);
+ if(BigInt(row.platform_fee_pence)>0n)await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
+  VALUES($1,$2,'platform_fee_withheld',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.platform_fee_pence),id,reference]);
+ await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+  SELECT user_id,$1,'in_app','payout.paid',$2::jsonb,'sent',NOW() FROM tenant_members WHERE id=$3`,
+  [row.tenant_id,JSON.stringify({payoutIntentId:id,netPayoutPence:row.net_payout_pence,paymentReference:reference}),row.recipient_member_id]);
  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
   VALUES($1,$2,$3,'payout_intent',$4,'payout_status_changed',$5,'paid',$6::jsonb)`,
   [row.branch_id,row.tenant_id,req.auth!.userId,id,row.status,JSON.stringify({receiptId:receipt.rows[0].id})]);
+ const paidCount=await pool.query("SELECT COUNT(*)::int AS count FROM payout_intents WHERE tenant_id=$1 AND status='paid'",[row.tenant_id]);
+ if(paidCount.rows[0].count===row.capacity){
+  await pool.query("UPDATE tenants SET status='renewal_voting' WHERE id=$1",[row.tenant_id]);
+  await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+   SELECT user_id,$1,'in_app','tenant.renewal_vote_requested',$2::jsonb,'sent',NOW()
+   FROM tenant_members WHERE tenant_id=$1 AND registration_status='registered'`,
+   [row.tenant_id,JSON.stringify({tenantId:row.tenant_id,voteOptions:['continue','end']})]);
+  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
+   VALUES($1,$2,$3,'tenant',$2,'renewal_voting_opened','completed','renewal_voting')`,
+   [row.branch_id,row.tenant_id,req.auth!.userId]);
+ }
  res.json({ok:true,data:{id,status:'PAID',paymentReference:reference}});
 }));
 router.post('/branch-admin/payouts/:intentId/fail',requireAuth,asyncRoute(async(req,res)=>{
