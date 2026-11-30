@@ -47,4 +47,24 @@ router.get('/analytics',requireAuth,asyncRoute(async(req,res)=>{
  ]);
  res.json({ok:true,data:{branches:branches.rows[0],tenantsByStatus:tenants.rows,members:members.rows[0],contributions:contributions.rows[0],payouts:payouts.rows[0],platformFees:fees.rows[0]}});
 }));
+router.patch('/branches/:branchId/status',requireAuth,asyncRoute(async(req,res)=>{
+ superOnly(req);
+ const branchId=z.string().uuid().parse(req.params.branchId);
+ const input=z.object({
+  status:z.enum(['pending','active','inactive','suspended','rejected']),
+  reason:z.string().trim().min(5).max(500)
+ }).strict().parse(req.body);
+ const data=await (async()=>{
+  const current=await pool.query('SELECT status FROM branches WHERE id=$1',[branchId]);
+  if(!current.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+  const result=await pool.query('UPDATE branches SET status=$1 WHERE id=$2 RETURNING id,name,slug,status',[input.status,branchId]);
+  await pool.query(
+   \`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,old_state,new_state,metadata)
+    VALUES($1,$2,'branch',$1,'branch_status_changed',$3,$4,$5::jsonb)\`,
+   [branchId,req.auth!.userId,current.rows[0].status,input.status,JSON.stringify({reason:input.reason})]
+  );
+  return result.rows[0];
+ })();
+ res.json({ok:true,data});
+}));
 export {router as superAdminRoutes};
