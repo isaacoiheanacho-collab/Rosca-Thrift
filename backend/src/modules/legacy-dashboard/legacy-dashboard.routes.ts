@@ -187,7 +187,8 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
     currentCycle:myPayout?.collection_position||currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
-    contributionAmountPence:me.contribution_amount_pence,frequency:String(me.frequency).toUpperCase()},
+    contributionAmountPence:me.contribution_amount_pence,frequency:String(me.frequency).toUpperCase(),
+    renewalState:me.status==='renewal_voting'?'VOTING':me.status==='completed'?'COMPLETED':'NONE'},
   mySlot:me.position,cycleComplete:Boolean(myPayout),
   payoutIntent:myPayout?{id:myPayout.id,recipientSlot:myPayout.position,recipientName:myPayout.full_name,
    isMyTurn:Number(myPayout.position)===Number(me.position),grossPence:myPayout.gross_pool_pence,
@@ -201,14 +202,15 @@ router.get('/tenants/me/contributions',requireAuth,asyncRoute(async(req,res)=>{
  if(!me){res.json({ok:true,data:{members:[]}});return;}
  const result=await pool.query(`SELECT tm.id,tm.position,u.full_name,tm.user_id,
    c.amount_pence::text AS amount_pence,c.status,c.payment_reference,
-   (c.id IS NOT NULL) AS has_contribution
+   (c.id IS NOT NULL) AS has_contribution,
+   (c.id IS NOT NULL AND EXISTS(SELECT 1 FROM receipts r WHERE r.contribution_id=c.id)) AS has_receipt
    FROM tenant_members tm JOIN users u ON u.id=tm.user_id
    LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(
      SELECT id FROM contribution_periods WHERE tenant_id=$1 AND status IN('open','completed') ORDER BY period_number DESC LIMIT 1)
    WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]);
  res.json({ok:true,data:{members:result.rows.map(r=>({slotNumber:r.position,fullName:r.full_name,isMe:r.user_id===req.auth!.userId,
   contributionAmountPence:r.amount_pence,intentState:r.status==='reconciled'||r.status==='received'?'CONFIRMED':r.status==='failed'?'FAILED':'PENDING',
-  hasReceipt:false,reference:r.payment_reference}))}});
+  hasReceipt:Boolean(r.has_receipt),reference:r.payment_reference}))}});
 }));
 router.get('/tenants/me/ledger',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
