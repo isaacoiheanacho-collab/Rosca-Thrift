@@ -329,10 +329,10 @@ router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res
  res.json({ok:true,data:result.rows.map(r=>({month:r.month,feesGbp:Number(r.fees_gbp).toFixed(2)}))});
 }));
 router.get('/super-admin/stats/fees-by-branch',requireAuth,asyncRoute(async(req,res)=>{
- superAdminOnly(req);const result=await pool.query(`SELECT b.id,b.name,COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::numeric/100 AS fees_gbp
+ superAdminOnly(req);const result=await pool.query(`SELECT b.id,b.name,COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_pence,COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::numeric/100 AS fees_gbp
   FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN payout_intents pi ON pi.tenant_id=t.id
   GROUP BY b.id ORDER BY fees_gbp DESC`);
- res.json({ok:true,data:result.rows.map(r=>({...r,feesGbp:Number(r.fees_gbp).toFixed(2)}))});
+ res.json({ok:true,data:result.rows.map(r=>({...r,branchName:r.name,feesPaidPence:r.fees_pence,feesGbp:Number(r.fees_gbp).toFixed(2)}))});
 }));
 router.get('/super-admin/branches/:branchId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
