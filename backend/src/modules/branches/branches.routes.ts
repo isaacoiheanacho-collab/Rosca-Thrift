@@ -42,8 +42,8 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
 
 router.get('/:slug/public', asyncRoute(async (req, res) => {
   const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).parse(req.params.slug);
-  const branch = await pool.query<{id:string;name:string;slug:string;status:string;about_text:string|null;terms_text:string|null;privacy_text:string|null}>(
-    `SELECT b.id,b.name,b.slug,b.status,pc.about_text,pc.terms_text,pc.privacy_text
+  const branch = await pool.query<{id:string;name:string;slug:string;status:string;contact_email:string|null;contact_phone:string|null;about_text:string|null;terms_text:string|null;privacy_text:string|null}>(
+    `SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,pc.about_text,pc.terms_text,pc.privacy_text
      FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id
      WHERE b.slug=$1 AND b.status='active'`,
     [slug],
@@ -56,7 +56,7 @@ router.get('/:slug/public', asyncRoute(async (req, res) => {
     [branch.rows[0].id],
   );
   const b=branch.rows[0];
-  res.json({ok:true,data:{id:b.id,name:b.name,slug:b.slug,status:b.status,aboutText:b.about_text||'',branchTerms:b.terms_text||'',branchPrivacy:b.privacy_text||'',branding:null,configurations:configurations.rows}});
+  res.json({ok:true,data:{id:b.id,name:b.name,slug:b.slug,status:b.status,contactEmail:b.contact_email,contactPhone:b.contact_phone,aboutText:b.about_text||'',branchTerms:b.terms_text||'',branchPrivacy:b.privacy_text||'',branding:null,configurations:configurations.rows}});
 }));
 
 router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
