@@ -7,11 +7,12 @@ export interface UserRecord {
   email: string | null;
   role: 'MEMBER' | 'BRANCH_ADMIN' | 'SUPER_ADMIN';
   phone_verified_at: Date | null;
+  password_hash: string | null;
 }
 
 export async function findUserByPhone(phone: string): Promise<UserRecord | null> {
   const result = await pool.query<UserRecord>(
-    'SELECT id, full_name, phone_e164, email, role, phone_verified_at FROM users WHERE phone_e164 = $1',
+    'SELECT id, full_name, phone_e164, email, role, phone_verified_at, password_hash FROM users WHERE phone_e164 = $1',
     [phone],
   );
   return result.rows[0] ?? null;
@@ -56,7 +57,7 @@ export async function createUserForVerifiedPhone(phone: string): Promise<UserRec
     `INSERT INTO users (full_name, phone_e164, role)
      VALUES ($1, $2, 'MEMBER')
      ON CONFLICT (phone_e164) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164
-     RETURNING id, full_name, phone_e164, email, role, phone_verified_at`,
+     RETURNING id, full_name, phone_e164, email, role, phone_verified_at, password_hash`,
     ['New member', phone],
   );
   await pool.query('UPDATE users SET phone_verified_at = COALESCE(phone_verified_at, NOW()) WHERE id = $1', [result.rows[0].id]);
@@ -108,10 +109,24 @@ export async function revokeSession(hash: string): Promise<void> {
 
 export async function findUserById(id: string): Promise<UserRecord | null> {
   const result = await pool.query<UserRecord>(
-    'SELECT id, full_name, phone_e164, email, role, phone_verified_at FROM users WHERE id = $1',
+    'SELECT id, full_name, phone_e164, email, role, phone_verified_at, password_hash FROM users WHERE id = $1',
     [id],
   );
   return result.rows[0] ?? null;
+}
+
+export async function setPasswordAndRevokeSessions(userId: string, passwordHash: string): Promise<UserRecord | null> {
+  return withTransaction(async (tx) => {
+    const result = await tx.query<UserRecord>(
+      `UPDATE users SET password_hash = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, full_name, phone_e164, email, role, phone_verified_at, password_hash`,
+      [userId, passwordHash],
+    );
+    if (!result.rowCount) return null;
+    await tx.query('UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
+    return result.rows[0];
+  });
 }
 
 export async function promoteSuperAdmin(userId: string): Promise<UserRecord | null> {
