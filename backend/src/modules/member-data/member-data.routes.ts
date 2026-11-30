@@ -27,12 +27,16 @@ router.get('/memberships',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/contributions',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
  const result=await pool.query(
-  `SELECT c.id,c.tenant_id,c.period_id,cp.period_number,c.amount_pence,c.status,c.payment_provider,c.payment_reference,c.received_at,c.reconciled_at,c.created_at
+  `SELECT c.id,c.tenant_id,c.period_id,cp.period_number,c.amount_pence,c.status,c.payment_provider,c.payment_reference,c.received_at,c.reconciled_at,c.created_at,
+          t.tenant_sequence,cc.name AS tenant_name
    FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id
+   JOIN tenants t ON t.id=c.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
    JOIN contribution_periods cp ON cp.id=c.period_id
    WHERE tm.user_id=$1 ORDER BY c.created_at DESC,c.id DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
- res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+ res.json({ok:true,data:result.rows.map(r=>({...r,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.period_number,
+  amountPence:r.amount_pence,status:String(r.status).toUpperCase(),reference:r.payment_reference||r.id,
+  createdAt:r.created_at,confirmedAt:r.reconciled_at||r.received_at})),pagination:{limit,offset}});
 }));
 router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
