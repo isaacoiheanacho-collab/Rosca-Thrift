@@ -544,13 +544,12 @@ router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
   hasReceipt:Boolean(row?.has_receipt),receiptStatus:row?.status==='failed'?'REJECTED':row?.has_receipt?'PENDING':null}});
 }));
 router.get('/tenants/me/receipts',requireAuth,asyncRoute(async(req,res)=>{
- const me=await currentSaverTenant(req.auth!.userId);
- if(!me){res.json({ok:true,data:[]});return;}
  const result=await pool.query(`SELECT r.id,r.contribution_id,r.payout_id,r.content_type,r.storage_key,r.created_at
   FROM receipts r WHERE
-   (r.contribution_id IN(SELECT c.id FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE tm.user_id=$1 AND c.tenant_id=$2))
-   OR (r.payout_id IN(SELECT p.id FROM payouts p JOIN payout_intents pi ON pi.id=p.payout_intent_id WHERE pi.tenant_id=$2 AND pi.recipient_member_id=$3))
-  ORDER BY r.created_at DESC`,[req.auth!.userId,me.tenant_id,me.member_id]);
+   (r.contribution_id IN(SELECT c.id FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE tm.user_id=$1))
+   OR (r.payout_id IN(SELECT p.id FROM payouts p JOIN payout_intents pi ON pi.id=p.payout_intent_id
+     JOIN tenant_members tm ON tm.id=pi.recipient_member_id WHERE tm.user_id=$1))
+  ORDER BY r.created_at DESC`,[req.auth!.userId]);
  res.json({ok:true,data:await Promise.all(result.rows.map(async r=>({...r,objectUrl:await getPresignedDownloadUrl(r.storage_key,300)})))});
 }));
 router.get('/saver/pool-account',requireAuth,asyncRoute(async(req,res)=>{
