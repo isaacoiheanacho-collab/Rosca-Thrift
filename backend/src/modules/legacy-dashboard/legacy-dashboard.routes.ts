@@ -570,4 +570,25 @@ router.post('/branch-admin/payouts/:intentId/retry',requireAuth,asyncRoute(async
  res.json({ok:true,data:{id,status:'APPROVED'}});
 }));
 
+
+router.get('/branch-admin/branches/:branchId/content',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot view this branch content'});}
+ const result=await pool.query("SELECT about_text,terms_text,privacy_text,updated_at FROM branch_public_content WHERE branch_id=$1",[id]);
+ const row=result.rows[0]||{about_text:'',terms_text:'',privacy_text:''};
+ res.json({ok:true,data:{aboutText:row.about_text,branchTerms:row.terms_text,branchPrivacy:row.privacy_text,updatedAt:row.updated_at||null}});
+}));
+router.patch('/branch-admin/branches/:branchId/content',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot update this branch content'});}
+ const input=z.object({aboutText:z.string().max(5000).optional(),branchTerms:z.string().max(10000).optional(),branchPrivacy:z.string().max(10000).optional()}).strict().parse(req.body);
+ const result=await pool.query(`INSERT INTO branch_public_content(branch_id,about_text,terms_text,privacy_text,updated_by_user_id)
+  VALUES($1,$2,$3,$4,$5) ON CONFLICT(branch_id) DO UPDATE SET
+   about_text=EXCLUDED.about_text,terms_text=EXCLUDED.terms_text,privacy_text=EXCLUDED.privacy_text,
+   updated_by_user_id=EXCLUDED.updated_by_user_id,updated_at=NOW()
+  RETURNING about_text,terms_text,privacy_text,updated_at`,
+  [id,input.aboutText??'',input.branchTerms??'',input.branchPrivacy??'',req.auth!.userId]);
+ const row=result.rows[0];res.json({ok:true,data:{aboutText:row.about_text,branchTerms:row.terms_text,branchPrivacy:row.privacy_text,updatedAt:row.updated_at}});
+}));
+
 export { router as legacyDashboardRoutes };
