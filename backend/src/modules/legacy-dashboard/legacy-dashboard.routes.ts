@@ -219,7 +219,7 @@ router.get('/tenants/me/payouts',requireAuth,asyncRoute(async(req,res)=>{
   state:String(r.status==='paid'?'CONFIRMED':r.status).toUpperCase(),grossPence:r.gross_pool_pence,
   tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
   platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
-  reference:r.payment_reference||r.id}))}));
+  reference:r.payment_reference||r.id}))});
 }));
 router.get('/tenants/me/payouts/me',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
