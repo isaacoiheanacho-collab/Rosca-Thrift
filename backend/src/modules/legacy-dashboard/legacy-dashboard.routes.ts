@@ -414,7 +414,9 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
  const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this contribution'});}
  if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
- const reference=z.string().trim().min(3).max(160).optional().parse(req.body.paymentReference||req.body.reference);
+ const amount=z.coerce.number().int().positive().parse(req.body.amount);
+ if(amount!==Number(c.amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:409,message:'Confirmed amount does not match the configured contribution'});
+ const reference=z.string().trim().min(3).max(160).optional().parse(req.body.paymentReference||req.body.reference) || c.payment_reference;
  await pool.query("UPDATE contributions SET status='reconciled',payment_reference=COALESCE($1,payment_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[reference||null,id]);
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,reference||null]);
