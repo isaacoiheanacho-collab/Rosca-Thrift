@@ -696,7 +696,7 @@ router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(asy
  const result=await pool.query(`SELECT kr.id AS kyc_id,kr.branch_id,b.name AS branch_name,kr.legal_name,kr.account_name,
   kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.status,kr.submitted_at,kr.reviewed_at
   FROM kyc_records kr JOIN branches b ON b.id=kr.branch_id
-  WHERE kr.branch_id IS NOT NULL ORDER BY kr.submitted_at DESC LIMIT 500`);
+  WHERE kr.branch_id IS NOT NULL AND kr.tenant_member_id IS NULL ORDER BY kr.submitted_at DESC LIMIT 500`);
  res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:r.status==='submitted'||r.status==='under_review'?'PENDING':String(r.status).toUpperCase(),branch_name:r.branch_name,
   account_holder_name:r.account_name,bank_name:r.bank_name,
   sort_code:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
@@ -705,7 +705,7 @@ router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(asy
 router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const result=await pool.query(`UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1
-  WHERE branch_id=$2 AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
+  WHERE branch_id=$2 AND tenant_member_id IS NULL AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_KYC_NOT_FOUND',httpStatus:404,message:'No pending Branch Admin KYC submission was found'});
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
   VALUES($1,$2,'branch_kyc',$3,'branch_kyc_approved','submitted','approved')`,[id,req.auth!.userId,result.rows[0].id]);
