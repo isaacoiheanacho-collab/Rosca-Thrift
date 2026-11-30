@@ -67,7 +67,9 @@ export async function verifyOtp(
   if (purpose === 'password_reset') {
     const user = await repo.findUserByPhone(input.phone);
     if (!user?.phone_verified_at) throw new AppError({ code: 'INVALID_OTP', httpStatus: 401, message: 'The verification code is invalid or expired' });
-    const resetToken = jwt.sign({ typ: 'password_reset', phone: input.phone }, accessSecret, { subject: user.id, expiresIn: '10m' });
+    const resetExpiresAt = new Date(Date.now() + 10 * 60_000);
+    const resetToken = jwt.sign({ typ: 'password_reset', phone: input.phone, jti: randomUUID() }, accessSecret, { subject: user.id, expiresIn: '10m' });
+    await repo.createPasswordResetGrant(hash(resetToken), user.id, resetExpiresAt);
     return { resetToken, expiresIn: 600 };
   }
   const user = await repo.createUserForVerifiedPhone(input.phone);
@@ -95,13 +97,15 @@ export async function resetPassword(resetToken: string, password: string, meta: 
   let claims: jwt.JwtPayload;
   try {
     const decoded = jwt.verify(resetToken, accessSecret);
-    if (typeof decoded === 'string' || decoded.typ !== 'password_reset' || !decoded.sub || !decoded.phone) throw new Error('Invalid reset token');
+    if (typeof decoded === 'string' || decoded.typ !== 'password_reset' || !decoded.sub || !decoded.phone || !decoded.jti) throw new Error('Invalid reset token');
     claims = decoded;
   } catch {
     throw new AppError({ code: 'INVALID_RESET_TOKEN', httpStatus: 401, message: 'Password reset session is invalid or expired. Request a new code.' });
   }
   const user = await repo.findUserById(claims.sub!);
   if (!user || user.phone_e164 !== claims.phone || !user.phone_verified_at) throw new AppError({ code: 'INVALID_RESET_TOKEN', httpStatus: 401, message: 'Password reset session is invalid or expired' });
+  const grantConsumed = await repo.consumePasswordResetGrant(hash(resetToken), user.id);
+  if (!grantConsumed) throw new AppError({ code: 'INVALID_RESET_TOKEN', httpStatus: 401, message: 'Password reset session has already been used or has expired' });
   const updated = await repo.setPasswordAndRevokeSessions(user.id, await bcrypt.hash(password, 12));
   if (!updated) throw new AppError({ code: 'USER_NOT_FOUND', httpStatus: 404, message: 'User account not found' });
   return issueSession(updated, meta);
