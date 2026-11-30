@@ -755,14 +755,17 @@ router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
 }));
 router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
- const result=await pool.query(`SELECT kr.id AS kyc_id,kr.branch_id,b.name AS branch_name,kr.legal_name,kr.account_name,
-  kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.status,kr.submitted_at,kr.reviewed_at
-  FROM kyc_records kr JOIN branches b ON b.id=kr.branch_id
-  WHERE kr.branch_id IS NOT NULL AND kr.tenant_member_id IS NULL ORDER BY kr.submitted_at DESC LIMIT 500`);
- res.json({ok:true,data:result.rows.map(r=>({...r,kyc_status:r.status==='submitted'||r.status==='under_review'?'PENDING':String(r.status).toUpperCase(),branch_name:r.branch_name,
-  account_holder_name:r.account_name,bank_name:r.bank_name,
+ const result=await pool.query(`SELECT kr.id AS kyc_id,kr.branch_id,kr.user_id,b.name AS branch_name,u.full_name AS admin_name,
+  kr.legal_name,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.selfie_storage_key,
+  kr.status,kr.submitted_at,kr.created_at,kr.reviewed_at
+  FROM kyc_records kr JOIN branches b ON b.id=kr.branch_id JOIN users u ON u.id=kr.user_id
+  WHERE kr.branch_id IS NOT NULL AND kr.tenant_member_id IS NULL ORDER BY kr.submitted_at DESC NULLS LAST LIMIT 500`);
+ const rows=await Promise.all(result.rows.map(async r=>({...r,kyc_status:r.status==='submitted'||r.status==='under_review'?'PENDING':String(r.status).toUpperCase(),
+  account_holder_name:r.account_name,bank_name:r.bank_name,created_at:r.submitted_at||r.created_at,
+  selfie_url:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,
   sort_code:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
-  account_number:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null}))});
+  account_number:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null})));
+ res.json({ok:true,data:rows});
 }));
 router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
