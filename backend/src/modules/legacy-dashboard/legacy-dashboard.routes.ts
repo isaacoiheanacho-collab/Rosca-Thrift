@@ -631,16 +631,23 @@ router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(asy
 }));
 router.post('/super-admin/branch-pool-account/:branchId/approve',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
- const result=await pool.query("UPDATE pool_account_references SET status='active' WHERE branch_id=$1 RETURNING id,branch_id,status",[id]);
- res.json({ok:true,data:result.rows});
+ const result=await pool.query(`UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1
+  WHERE branch_id=$2 AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_KYC_NOT_FOUND',httpStatus:404,message:'No pending Branch Admin KYC submission was found'});
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
+  VALUES($1,$2,'branch_kyc',$3,'branch_kyc_approved','submitted','approved')`,[id,req.auth!.userId,result.rows[0].id]);
+ res.json({ok:true,data:{branchId:id,kyc:result.rows[0]}});
 }));
 router.post('/super-admin/branch-pool-account/:branchId/reject',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
- const result=await pool.query("UPDATE pool_account_references SET status='inactive' WHERE branch_id=$1 RETURNING id,branch_id,status",[id]);
- await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
-  VALUES($1,$2,'branch_pool_account',$1,'branch_pool_account_rejected','inactive',$3::jsonb)`,[id,req.auth!.userId,JSON.stringify({reason})]);
- res.json({ok:true,data:result.rows});
+ const result=await pool.query(`UPDATE kyc_records SET status='rejected',reviewed_at=NOW(),reviewed_by_user_id=$1
+  WHERE branch_id=$2 AND status IN('submitted','under_review') RETURNING id,status`,[req.auth!.userId,id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_KYC_NOT_FOUND',httpStatus:404,message:'No pending Branch Admin KYC submission was found'});
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,'branch_kyc',$3,'branch_kyc_rejected','submitted','rejected',$4::jsonb)`,
+  [id,req.auth!.userId,result.rows[0].id,JSON.stringify({reason})]);
+ res.json({ok:true,data:{branchId:id,kyc:result.rows[0]}});
 }));
 
 
