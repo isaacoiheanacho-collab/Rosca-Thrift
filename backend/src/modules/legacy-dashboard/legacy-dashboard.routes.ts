@@ -117,4 +117,112 @@ router.get('/branch-admin/circle-configurations', requireAuth, asyncRoute(async(
     durationPeriods:r.duration_periods,maintenanceFeeBps:r.maintenance_fee_bps,publicJoinEnabled:r.public_join_enabled}))});
 }));
 
+
+async function currentSaverTenant(userId:string){
+ const result=await pool.query(`SELECT t.id AS tenant_id,t.branch_id,t.status,t.tenant_sequence,t.capacity,t.activated_at,t.schedule_start_at,t.schedule_end_at,
+   tm.id AS member_id,tm.position,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.duration_periods,c.maintenance_fee_bps
+   FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id JOIN circle_configurations c ON c.id=t.configuration_id
+   WHERE tm.user_id=$1 AND tm.registration_status='registered'
+   ORDER BY tm.joined_at DESC LIMIT 1`,[userId]);
+ return result.rows[0]||null;
+}
+router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:null});return;}
+ const [members,payouts,periods]=await Promise.all([
+  pool.query(`SELECT tm.id,tm.position,u.full_name,tm.user_id,COALESCE(c.amount_pence,0)::text AS contribution_amount_pence,c.status AS contribution_status
+    FROM tenant_members tm JOIN users u ON u.id=tm.user_id
+    LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(SELECT id FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number LIMIT 1)
+    WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]),
+  pool.query(`SELECT pi.*,tm.position,u.full_name FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
+    JOIN users u ON u.id=tm.user_id WHERE pi.tenant_id=$1 ORDER BY pi.collection_position`,[me.tenant_id]),
+  pool.query(`SELECT period_number,status,due_at FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number`,[me.tenant_id])
+ ]);
+ const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position));
+ const statusMap={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
+ const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows[0];
+ res.json({ok:true,data:{
+  tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
+    currentCycle:currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
+    contributionAmountPence:me.contribution_amount_pence,frequency:String(me.frequency).toUpperCase()},
+  mySlot:me.position,cycleComplete:currentPeriod?.status==='completed',
+  payoutIntent:myPayout?{id:myPayout.id,recipientSlot:myPayout.position,recipientName:myPayout.full_name,
+   isMyTurn:Number(myPayout.position)===Number(me.position),grossPence:myPayout.gross_pool_pence,
+   tvcAdjustmentPence:myPayout.tvc_adjustment_pence,potAfterTvcPence:myPayout.amount_after_tvc_pence,
+   platformFeePence:myPayout.platform_fee_pence,netAmountPence:myPayout.net_payout_pence,
+   netAmountGbp:(Number(myPayout.net_payout_pence)/100).toFixed(2)}:null
+ }});
+}));
+router.get('/tenants/me/contributions',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:{members:[]}});return;}
+ const result=await pool.query(`SELECT tm.id,tm.position,u.full_name,tm.user_id,
+   c.amount_pence::text AS amount_pence,c.status,c.payment_reference,
+   (c.id IS NOT NULL) AS has_contribution
+   FROM tenant_members tm JOIN users u ON u.id=tm.user_id
+   LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(
+     SELECT id FROM contribution_periods WHERE tenant_id=$1 AND status IN('open','completed') ORDER BY period_number DESC LIMIT 1)
+   WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]);
+ res.json({ok:true,data:{members:result.rows.map(r=>({slotNumber:r.position,fullName:r.full_name,isMe:r.user_id===req.auth!.userId,
+  contributionAmountPence:r.amount_pence,intentState:r.status==='reconciled'||r.status==='received'?'CONFIRMED':r.status==='failed'?'FAILED':'PENDING',
+  hasReceipt:false,reference:r.payment_reference}))}});
+}));
+router.get('/tenants/me/ledger',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:[]});return;}
+ const result=await pool.query(`SELECT lt.id,lt.transaction_type,lt.amount_pence::text AS amount_pence,lt.external_reference,lt.reference_type,lt.occurred_at
+  FROM ledger_transactions lt WHERE lt.tenant_id=$1 AND (
+   (lt.reference_type='contribution' AND EXISTS(SELECT 1 FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=lt.reference_id AND tm.user_id=$2))
+   OR (lt.reference_type='payout_intent' AND EXISTS(SELECT 1 FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id WHERE pi.id=lt.reference_id AND tm.user_id=$2)))
+  ORDER BY lt.occurred_at DESC LIMIT 200`,[me.tenant_id,req.auth!.userId]);
+ res.json({ok:true,data:result.rows.map(r=>({id:r.id,entryType:r.transaction_type==='contribution_received'?'CREDIT':'DEBIT',
+  amountPence:r.amount_pence,reference:r.external_reference||r.reference_type,createdAt:r.occurred_at}))});
+}));
+router.get('/tenants/me/payouts',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:[]});return;}
+ const result=await pool.query(`SELECT pi.*,tm.position,u.full_name,p.status AS payment_status,cp.due_at
+  FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id JOIN users u ON u.id=tm.user_id
+  LEFT JOIN payouts p ON p.payout_intent_id=pi.id
+  LEFT JOIN contribution_periods cp ON cp.tenant_id=pi.tenant_id AND cp.period_number=pi.collection_position
+  WHERE pi.tenant_id=$1 ORDER BY pi.collection_position`,[me.tenant_id]);
+ res.json({ok:true,data:result.rows.map(r=>({id:r.id,cycle:r.collection_position,tenure:me.tenant_sequence,
+  tenantName:me.configuration_name,recipientName:r.full_name,dueDate:r.due_at,createdAt:r.created_at,
+  state:String(r.status==='paid'?'CONFIRMED':r.status).toUpperCase(),grossPence:r.gross_pool_pence,
+  tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
+  platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
+  reference:r.payment_reference||r.id}))}));
+}));
+router.get('/tenants/me/payouts/me',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:[]});return;}
+ const result=await pool.query(`SELECT pi.*,p.status AS payment_status,p.payment_reference,cp.due_at
+  FROM payout_intents pi LEFT JOIN payouts p ON p.payout_intent_id=pi.id
+  LEFT JOIN contribution_periods cp ON cp.tenant_id=pi.tenant_id AND cp.period_number=pi.collection_position
+  WHERE pi.tenant_id=$1 AND pi.recipient_member_id=$2 ORDER BY pi.created_at DESC`,[me.tenant_id,me.member_id]);
+ res.json({ok:true,data:result.rows.map(r=>({id:r.id,reference:r.payment_reference||r.id,tenantName:me.configuration_name,
+  tenure:me.tenant_sequence,cycle:r.collection_position,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
+  platformFeePence:r.platform_fee_pence,grossPence:r.gross_pool_pence,tvcAdjustmentPence:r.tvc_adjustment_pence,
+  state:String(r.status==='paid'?'CONFIRMED':r.status).toUpperCase(),dueDate:r.due_at}))});
+}));
+router.get('/tenants/me/renewal',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:null});return;}
+ const result=await pool.query(`SELECT t.status,t.renewal_deadline_at,t.renewed_to_tenant_id,v.vote
+  FROM tenants t LEFT JOIN tenant_renewal_votes v ON v.tenant_id=t.id AND v.user_id=$2 WHERE t.id=$1`,[me.tenant_id,req.auth!.userId]);
+ const r=result.rows[0];res.json({ok:true,data:{status:{renewalState:r.status==='renewal_voting'?'VOTING':r.status==='completed'?'RENEWED':String(r.status).toUpperCase()},
+  myVote:r.vote?String(r.vote).toUpperCase():'PENDING',renewalDeadline:r.renewal_deadline_at}});
+}));
+router.post('/tenants/me/renewal/vote',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me)throw new AppError({code:'TENANT_MEMBERSHIP_NOT_FOUND',httpStatus:404,message:'No current circle membership'});
+ const vote=z.enum(['YES','NO','continue','end']).parse(req.body.vote);
+ const result=await pool.query(`SELECT id FROM tenants WHERE id=$1 AND status='renewal_voting'`,[me.tenant_id]);
+ if(!result.rowCount)throw new AppError({code:'RENEWAL_NOT_OPEN',httpStatus:409,message:'Renewal voting is not open'});
+ const saved=await pool.query(`INSERT INTO tenant_renewal_votes(tenant_id,tenant_member_id,user_id,vote)
+  VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,user_id) DO UPDATE SET vote=EXCLUDED.vote,voted_at=NOW() RETURNING vote`,
+  [me.tenant_id,me.member_id,req.auth!.userId,(vote==='YES'||vote==='continue')?'continue':'end']);
+ res.json({ok:true,data:{vote:saved.rows[0].vote}});
+}));
+
 export { router as legacyDashboardRoutes };
