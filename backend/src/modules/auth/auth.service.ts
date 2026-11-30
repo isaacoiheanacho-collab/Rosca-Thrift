@@ -156,6 +156,16 @@ export async function getProfile(userId: string) {
   return publicUser(user);
 }
 
+
+export async function changePassword(userId:string,currentPassword:string,newPassword:string):Promise<{updated:boolean}> {
+ const user=await repo.findUserById(userId);
+ if(!user?.password_hash)throw new AppError({code:'PASSWORD_NOT_SET',httpStatus:409,message:'No password is set for this account'});
+ if(!(await bcrypt.compare(currentPassword,user.password_hash)))throw new AppError({code:'CURRENT_PASSWORD_INVALID',httpStatus:401,message:'Current password is incorrect'});
+ const updated=await repo.setPasswordAndRevokeSessions(userId,await bcrypt.hash(newPassword,12));
+ if(!updated)throw new AppError({code:'USER_NOT_FOUND',httpStatus:404,message:'User account not found'});
+ return {updated:true};
+}
+
 export async function bootstrapSuperAdmin(userId: string, suppliedSecret: string) {
   if (!env.SUPER_ADMIN_PHONE) {
     throw new AppError({ code: 'SUPER_ADMIN_BOOTSTRAP_DISABLED', httpStatus: 403, message: 'Super administrator bootstrap is not configured' });
