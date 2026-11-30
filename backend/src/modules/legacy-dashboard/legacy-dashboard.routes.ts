@@ -407,4 +407,36 @@ router.post('/branch-admin/contributions/:contributionId/reject',requireAuth,asy
  res.json({ok:true,data:{id,status:'FAILED'}});
 }));
 
+
+router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:null});return;}
+ const period=await pool.query("SELECT id,period_number,due_at FROM contribution_periods WHERE tenant_id=$1 AND status='open' ORDER BY period_number LIMIT 1",[me.tenant_id]);
+ if(!period.rowCount){res.json({ok:true,data:null});return;}
+ const result=await pool.query(`SELECT c.id,c.status,c.payment_reference,
+  EXISTS(SELECT 1 FROM receipts r WHERE r.contribution_id=c.id) AS has_receipt
+  FROM contributions c WHERE c.period_id=$1 AND c.tenant_member_id=$2`,[period.rows[0].id,me.member_id]);
+ const row=result.rows[0]||null;
+ res.json({ok:true,data:{id:row?.id||null,tenantId:me.tenant_id,periodId:period.rows[0].id,
+  expectedAmountPence:me.contribution_amount_pence,reference:row?.payment_reference||('THRIFT-'+me.tenant_id.slice(0,8)+'-'+period.rows[0].period_number+'-'+me.position),
+  deadlineAt:period.rows[0].due_at,state:row?.status==='received'||row?.status==='reconciled'?'CONFIRMED':row?.status==='failed'?'REJECTED':'PENDING',
+  hasReceipt:Boolean(row?.has_receipt),receiptStatus:row?.status==='failed'?'REJECTED':row?.has_receipt?'PENDING':null}});
+}));
+router.get('/tenants/me/receipts',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:[]});return;}
+ const result=await pool.query(`SELECT r.id,r.contribution_id,r.payout_id,r.content_type,r.created_at
+  FROM receipts r WHERE
+   (r.contribution_id IN(SELECT c.id FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE tm.user_id=$1 AND c.tenant_id=$2))
+   OR (r.payout_id IN(SELECT p.id FROM payouts p JOIN payout_intents pi ON pi.id=p.payout_intent_id WHERE pi.tenant_id=$2 AND pi.recipient_member_id=$3))
+  ORDER BY r.created_at DESC`,[req.auth!.userId,me.tenant_id,me.member_id]);
+ res.json({ok:true,data:result.rows});
+}));
+router.get('/saver/pool-account',requireAuth,asyncRoute(async(req,res)=>{
+ const me=await currentSaverTenant(req.auth!.userId);
+ if(!me){res.json({ok:true,data:null});return;}
+ const result=await pool.query("SELECT provider,account_name,masked_account_identifier,status FROM pool_account_references WHERE branch_id=$1 AND status='active' ORDER BY created_at DESC LIMIT 1",[me.branch_id]);
+ const row=result.rows[0];res.json({ok:true,data:row?{status:'APPROVED',account_holder_name:row.account_name,bank_name:row.provider,account_number:row.masked_account_identifier}:null});
+}));
+
 export { router as legacyDashboardRoutes };
