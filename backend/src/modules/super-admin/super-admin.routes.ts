@@ -31,14 +31,20 @@ router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
  const status=req.query.status?z.enum(['filling','awaiting_verification','active','completed','renewal_voting','ended','suspended','cancelled']).parse(req.query.status):null;
  const result=await pool.query(
   `SELECT t.id,t.branch_id,b.name AS branch_name,t.configuration_id,c.name AS configuration_name,
-          t.tenant_sequence,t.capacity,t.status,t.activated_at,t.schedule_end_at,t.renewal_deadline_at,
-          COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS occupied_positions
+          t.tenant_sequence,t.capacity,t.status,t.activated_at,t.schedule_end_at,t.renewal_deadline_at,t.created_at,
+          COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
+            (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+          COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS occupied_positions,
+          u.full_name AS admin_name
    FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
    LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
+   LEFT JOIN LATERAL(SELECT ba.user_id FROM branch_admins ba WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) ba ON TRUE
+   LEFT JOIN users u ON u.id=ba.user_id
    WHERE ($1::text IS NULL OR t.status=$1)
-   GROUP BY t.id,b.name,c.name ORDER BY t.created_at DESC LIMIT $2 OFFSET $3`,
+   GROUP BY t.id,b.name,c.name,u.full_name ORDER BY t.created_at DESC LIMIT $2 OFFSET $3`,
   [status,limit,offset]);
- res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+ res.json({ok:true,data:result.rows.map(r=>({...r,name:r.configuration_name,branchName:r.branch_name,
+  current_cycle:r.current_cycle,current_tenure:r.tenant_sequence,member_count:r.occupied_positions})),pagination:{limit,offset}});
 }));
 router.get('/analytics',requireAuth,asyncRoute(async(req,res)=>{
  superOnly(req);
