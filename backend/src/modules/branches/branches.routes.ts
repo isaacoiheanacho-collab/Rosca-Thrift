@@ -42,8 +42,10 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
 
 router.get('/:slug/public', asyncRoute(async (req, res) => {
   const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).parse(req.params.slug);
-  const branch = await pool.query<{id:string;name:string;slug:string;status:string}>(
-    "SELECT id,name,slug,status FROM branches WHERE slug=$1 AND status='active'",
+  const branch = await pool.query<{id:string;name:string;slug:string;status:string;about_text:string|null;terms_text:string|null;privacy_text:string|null}>(
+    `SELECT b.id,b.name,b.slug,b.status,pc.about_text,pc.terms_text,pc.privacy_text
+     FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id
+     WHERE b.slug=$1 AND b.status='active'`,
     [slug],
   );
   if (!branch.rowCount) throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Community not found or not active'});
@@ -53,7 +55,8 @@ router.get('/:slug/public', asyncRoute(async (req, res) => {
      ORDER BY created_at DESC`,
     [branch.rows[0].id],
   );
-  res.json({ok:true,data:{...branch.rows[0],branding:null,configurations:configurations.rows}});
+  const b=branch.rows[0];
+  res.json({ok:true,data:{id:b.id,name:b.name,slug:b.slug,status:b.status,aboutText:b.about_text||'',branchTerms:b.terms_text||'',branchPrivacy:b.privacy_text||'',branding:null,configurations:configurations.rows}});
 }));
 
 router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
