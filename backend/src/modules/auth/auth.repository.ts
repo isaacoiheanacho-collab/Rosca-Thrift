@@ -18,32 +18,32 @@ export async function findUserByPhone(phone: string): Promise<UserRecord | null>
   return result.rows[0] ?? null;
 }
 
-export async function createOtp(phone: string, codeHash: string, expiresAt: Date): Promise<void> {
+export async function createOtp(phone: string, codeHash: string, expiresAt: Date, purpose: 'phone_verification' | 'password_reset'): Promise<void> {
   await withTransaction(async (tx) => {
-    await tx.query('DELETE FROM auth_otps WHERE phone_e164 = $1 AND consumed_at IS NULL', [phone]);
+    await tx.query('DELETE FROM auth_otps WHERE phone_e164 = $1 AND purpose = $2 AND consumed_at IS NULL', [phone, purpose]);
     await tx.query(
-      'INSERT INTO auth_otps (phone_e164, code_hash, expires_at) VALUES ($1, $2, $3)',
-      [phone, codeHash, expiresAt],
+      'INSERT INTO auth_otps (phone_e164, code_hash, expires_at, purpose) VALUES ($1, $2, $3, $4)',
+      [phone, codeHash, expiresAt, purpose],
     );
   });
 }
 
-export async function consumeOtp(phone: string, codeHash: string, maxAttempts: number): Promise<boolean> {
+export async function consumeOtp(phone: string, codeHash: string, maxAttempts: number, purpose: 'phone_verification' | 'password_reset'): Promise<boolean> {
   return withTransaction(async (tx) => {
     const result = await tx.query(
       `SELECT id FROM auth_otps
-       WHERE phone_e164 = $1 AND code_hash = $2 AND consumed_at IS NULL
+       WHERE phone_e164 = $1 AND code_hash = $2 AND purpose = $4 AND consumed_at IS NULL
          AND expires_at > NOW() AND attempts < $3
        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-      [phone, codeHash, maxAttempts],
+      [phone, codeHash, maxAttempts, purpose],
     );
     const row = result.rows[0] as { id: string } | undefined;
     if (!row) {
       await tx.query(
         `UPDATE auth_otps SET attempts = attempts + 1
-         WHERE id = (SELECT id FROM auth_otps WHERE phone_e164 = $1
+         WHERE id = (SELECT id FROM auth_otps WHERE phone_e164 = $1 AND purpose = $2
            AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1)`,
-        [phone],
+        [phone, purpose],
       );
       return false;
     }
@@ -133,7 +133,7 @@ export async function promoteSuperAdmin(userId: string): Promise<UserRecord | nu
   const result = await pool.query<UserRecord>(
     `UPDATE users SET role = 'SUPER_ADMIN', updated_at = NOW()
      WHERE id = $1
-     RETURNING id, full_name, phone_e164, email, role, phone_verified_at`,
+     RETURNING id, full_name, phone_e164, email, role, phone_verified_at, password_hash`,
     [userId],
   );
   return result.rows[0] ?? null;
