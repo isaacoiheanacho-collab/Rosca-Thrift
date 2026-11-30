@@ -35,6 +35,23 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
   res.status(201).json({ ok: true, data: branch });
 }));
 
+
+router.get('/:slug/public', asyncRoute(async (req, res) => {
+  const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).parse(req.params.slug);
+  const branch = await pool.query<{id:string;name:string;slug:string;status:string}>(
+    "SELECT id,name,slug,status FROM branches WHERE slug=$1 AND status='active'",
+    [slug],
+  );
+  if (!branch.rowCount) throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Community not found or not active'});
+  const configurations = await pool.query(
+    `SELECT id,name,contribution_amount_pence,frequency,max_co_savers,duration_periods,maintenance_fee_bps
+     FROM circle_configurations WHERE branch_id=$1 AND status='active' AND public_join_enabled=TRUE
+     ORDER BY created_at DESC`,
+    [branch.rows[0].id],
+  );
+  res.json({ok:true,data:{...branch.rows[0],branding:null,configurations:configurations.rows}});
+}));
+
 router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT b.id, b.name, b.slug, b.status, b.created_at, ba.status AS admin_status
