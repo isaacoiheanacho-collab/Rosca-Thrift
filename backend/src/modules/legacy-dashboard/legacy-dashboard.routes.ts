@@ -259,7 +259,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
  const status=req.query.status?String(req.query.status).toLowerCase():null;
  const tenantId=req.query.tenantId?z.string().uuid().parse(req.query.tenantId):null;
  const result=await pool.query(`SELECT kr.id,kr.user_id,kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,
-   kr.submitted_at,kr.reviewed_at,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
+   kr.submitted_at,kr.reviewed_at,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.selfie_storage_key,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
    c.name AS configuration_name
    FROM kyc_records kr JOIN users u ON u.id=kr.user_id JOIN tenant_members tm ON tm.id=kr.tenant_member_id
    JOIN tenants t ON t.id=tm.tenant_id JOIN circle_configurations c ON c.id=t.configuration_id
@@ -268,7 +268,7 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
    ORDER BY kr.submitted_at DESC NULLS LAST LIMIT 500`,[branchId,tenantId,status]);
  res.json({ok:true,data:{submissions:result.rows.map(r=>({...r,status:String(r.status).toUpperCase(),
   fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
-  configurationName:r.configuration_name,accountName:r.account_name,bankName:r.bank_name,sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,createdAt:r.submitted_at,updatedAt:r.reviewed_at})),total:result.rowCount}});
+  configurationName:r.configuration_name,tenantName:r.configuration_name,legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,createdAt:r.submitted_at,updatedAt:r.reviewed_at})),total:result.rowCount}});
 }));
 async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|'rejected'){
  const id=z.string().uuid().parse(req.params.id);
