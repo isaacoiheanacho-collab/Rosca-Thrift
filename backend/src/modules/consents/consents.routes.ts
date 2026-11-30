@@ -7,7 +7,7 @@ const router=Router();
 const schema=z.object({
   consents:z.array(z.object({
     type:z.enum(['terms','privacy']),
-    version:z.string().trim().min(1).max(80),
+    version:z.literal('2026-11'),
     accepted:z.literal(true),
   }).strict()).min(2).max(2),
 }).strict().refine(v=>new Set(v.consents.map(c=>c.type)).size===2,'Accept both Terms and Privacy Policy');

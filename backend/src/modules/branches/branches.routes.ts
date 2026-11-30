@@ -15,6 +15,10 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
 router.post('/', requireAuth, asyncRoute(async (req, res) => {
   const input = createSchema.parse(req.body);
   const branch = await withTransaction(async (tx) => {
+    if(req.auth!.role!=='SUPER_ADMIN'){
+      const consents=await tx.query("SELECT COUNT(DISTINCT consent_type)::int AS count FROM user_consents WHERE user_id=$1 AND document_version='2026-11' AND consent_type IN ('terms','privacy')",[req.auth!.userId]);
+      if(consents.rows[0].count!==2)throw new AppError({code:'CURRENT_CONSENT_REQUIRED',httpStatus:403,message:'Accept the current Terms and Privacy Policy before creating a community'});
+    }
     const existing = await tx.query('SELECT id FROM branches WHERE slug = $1', [input.slug]);
     if (existing.rowCount) throw new AppError({ code: 'BRANCH_SLUG_TAKEN', httpStatus: 409, message: 'That branch address is already in use' });
     const created = await tx.query<{id:string;name:string;slug:string;status:string;created_at:Date}>(

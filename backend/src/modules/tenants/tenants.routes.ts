@@ -32,6 +32,9 @@ router.post('/join', requireAuth, asyncRoute(async (req, res) => {
       throw new AppError({ code: 'PHONE_VERIFICATION_REQUIRED', httpStatus: 403, message: 'Verify your phone number before joining a circle' });
     }
 
+    const consentResult=await tx.query("SELECT COUNT(DISTINCT consent_type)::int AS count FROM user_consents WHERE user_id=$1 AND document_version='2026-11' AND consent_type IN ('terms','privacy')",[req.auth!.userId]);
+    if(consentResult.rows[0].count!==2)throw new AppError({code:'CURRENT_CONSENT_REQUIRED',httpStatus:403,message:'Accept the current Terms and Privacy Policy before joining a circle'});
+
     let tenantResult = await tx.query<{id:string;tenant_sequence:number;capacity:number}>(
       `SELECT id, tenant_sequence, capacity FROM tenants
        WHERE configuration_id = $1 AND status = 'filling'
