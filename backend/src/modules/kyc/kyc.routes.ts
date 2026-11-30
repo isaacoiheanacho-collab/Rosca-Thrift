@@ -47,11 +47,14 @@ router.post('/', requireAuth, upload.single('selfie'), asyncRoute(async (req, re
   if (input.accountName.trim().toLowerCase() !== input.legalName.trim().toLowerCase()) {
     throw new AppError({code:'KYC_ACCOUNT_NAME_MISMATCH',httpStatus:400,message:'Payout account name must match the legal name'});
   }
-  let branchId:string,tenantMemberId:string|null=null;
+  let branchId:string,tenantMemberId:string|null=null,existingBranchKycId:string|null=null;
   if (req.auth!.role === 'BRANCH_ADMIN') {
     const branch=await pool.query("SELECT branch_id FROM branch_admins WHERE user_id=$1 AND status='active' ORDER BY created_at LIMIT 1",[req.auth!.userId]);
     if(!branch.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'No active branch is assigned to this administrator'});
     branchId=branch.rows[0].branch_id;
+    const existing=await pool.query("SELECT id,status FROM kyc_records WHERE branch_id=$1 AND user_id=$2 AND tenant_member_id IS NULL ORDER BY created_at DESC LIMIT 1",[branchId,req.auth!.userId]);
+    if(existing.rowCount && existing.rows[0].status!=='rejected')throw new AppError({code:'KYC_ALREADY_SUBMITTED',httpStatus:409,message:'Your branch KYC is already submitted or approved'});
+    if(existing.rowCount)existingBranchKycId=existing.rows[0].id;
   } else {
     if(!input.tenantId)throw new AppError({code:'TENANT_ID_REQUIRED',httpStatus:400,message:'Select your circle before submitting KYC'});
     const member=await pool.query(`SELECT tm.id,t.branch_id,t.status AS tenant_status FROM tenant_members tm
@@ -60,16 +63,24 @@ router.post('/', requireAuth, upload.single('selfie'), asyncRoute(async (req, re
     if(!member.rowCount)throw new AppError({code:'TENANT_MEMBERSHIP_NOT_FOUND',httpStatus:404,message:'Your membership in this circle was not found'});
     if(member.rows[0].tenant_status==='active')throw new AppError({code:'ONBOARDING_LOCKED',httpStatus:409,message:'This circle has already activated'});
     branchId=member.rows[0].branch_id;tenantMemberId=member.rows[0].id;
+    const existing=await pool.query("SELECT id,status FROM kyc_records WHERE tenant_member_id=$1 ORDER BY created_at DESC LIMIT 1",[tenantMemberId]);
+    if(existing.rowCount && ['submitted','under_review','approved'].includes(existing.rows[0].status))
+      throw new AppError({code:'KYC_ALREADY_SUBMITTED',httpStatus:409,message:'Your KYC for this circle is already submitted or approved'});
   }
   const key='kyc/'+req.auth!.userId+'/'+randomUUID()+(req.file.mimetype==='image/png'?'.png':'.jpg');
   await uploadObject(key,req.file.buffer,req.file.mimetype);
   try {
-    const result=await pool.query(`INSERT INTO kyc_records
-      (user_id,tenant_member_id,branch_id,status,provider,provider_reference,submitted_at,legal_name,account_name,bank_name,sort_code_ciphertext,account_number_ciphertext,selfie_storage_key)
-      VALUES($1,$2,$3,'submitted','manual',$4,NOW(),$5,$6,$7,$8,$9,$10)
-      RETURNING id,tenant_member_id,branch_id,status,submitted_at`,
-      [req.auth!.userId,tenantMemberId,branchId,'manual:'+randomUUID(),input.legalName,input.accountName,input.bankName,
-       encryptSensitiveField(input.sortCode),encryptSensitiveField(input.accountNumber),key]);
+    const values=[req.auth!.userId,tenantMemberId,branchId,'manual:'+randomUUID(),input.legalName,input.accountName,input.bankName,
+      encryptSensitiveField(input.sortCode),encryptSensitiveField(input.accountNumber),key];
+    const result=existingBranchKycId
+      ? await pool.query(`UPDATE kyc_records SET status='submitted',provider='manual',provider_reference=$4,submitted_at=NOW(),
+          reviewed_at=NULL,reviewed_by_user_id=NULL,legal_name=$5,account_name=$6,bank_name=$7,
+          sort_code_ciphertext=$8,account_number_ciphertext=$9,selfie_storage_key=$10
+         WHERE id=$11 RETURNING id,tenant_member_id,branch_id,status,submitted_at`,[...values,existingBranchKycId])
+      : await pool.query(`INSERT INTO kyc_records
+          (user_id,tenant_member_id,branch_id,status,provider,provider_reference,submitted_at,legal_name,account_name,bank_name,sort_code_ciphertext,account_number_ciphertext,selfie_storage_key)
+          VALUES($1,$2,$3,'submitted','manual',$4,NOW(),$5,$6,$7,$8,$9,$10)
+          RETURNING id,tenant_member_id,branch_id,status,submitted_at`,values);
     if(tenantMemberId)await pool.query("UPDATE tenant_members SET onboarding_status='submitted' WHERE id=$1",[tenantMemberId]);
     await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
       VALUES($1,$2,$3,'kyc_record',$4,'kyc_submitted','submitted',$5::jsonb)`,
