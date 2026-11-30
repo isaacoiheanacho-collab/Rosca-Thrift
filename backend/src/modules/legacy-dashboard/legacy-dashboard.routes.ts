@@ -279,4 +279,80 @@ router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res
  res.json({ok:true,data:{id,status:'APPROVED'}});
 }));
 
+
+function superAdminOnly(req:Request){if(req.auth!.role!=='SUPER_ADMIN')throw new AppError({code:'SUPER_ADMIN_REQUIRED',httpStatus:403,message:'Only a Super Admin can access this resource'});}
+router.get('/super-admin/stats',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const [branches,tenants,members,contributions,payouts,kyc]=await Promise.all([
+  pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='active')::int AS active,
+   COUNT(*) FILTER(WHERE status='pending')::int AS pending FROM branches`),
+  pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='active')::int AS active FROM tenants`),
+  pool.query(`SELECT COUNT(DISTINCT user_id)::int AS total FROM tenant_members WHERE registration_status='registered'`),
+  pool.query(`SELECT COALESCE(SUM(amount_pence) FILTER(WHERE status IN('received','reconciled')),0)::numeric/100 AS this_month_gbp
+   FROM contributions WHERE created_at>=date_trunc('month',NOW())`),
+  pool.query(`SELECT COUNT(*) FILTER(WHERE status IN('pending','approved'))::int AS pending_fees,
+   COALESCE(SUM(net_payout_pence) FILTER(WHERE status='paid' AND created_at>=date_trunc('month',NOW())),0)::numeric/100 AS this_month_gbp,
+   COALESCE(SUM(platform_fee_pence) FILTER(WHERE status='paid'),0)::numeric/100 AS total_fees_gbp FROM payout_intents`),
+  pool.query("SELECT COUNT(*)::int AS pending FROM kyc_records WHERE status IN('submitted','under_review')")
+ ]);
+ res.json({ok:true,data:{branches:branches.rows[0],tenants:tenants.rows[0],members:members.rows[0],
+  contributions:{thisMonthGbp:Number(contributions.rows[0].this_month_gbp||0).toFixed(2)},
+  payouts:{pendingFees:payouts.rows[0].pending_fees,thisMonthGbp:Number(payouts.rows[0].this_month_gbp||0).toFixed(2)},
+  kyc:{pending:kyc.rows[0].pending}}});
+}));
+router.get('/super-admin/stats/analytics',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const [contrib,payout,branches,activity]=await Promise.all([
+  pool.query("SELECT COUNT(*)::int AS count,COALESCE(SUM(amount_pence),0)::numeric/100 AS gbp FROM contributions WHERE status IN('received','reconciled')"),
+  pool.query("SELECT COUNT(*)::int AS count,COALESCE(SUM(net_payout_pence),0)::numeric/100 AS gbp FROM payout_intents WHERE status='paid'"),
+  pool.query(`SELECT b.id,b.name,COUNT(DISTINCT t.id)::int AS tenants,COUNT(DISTINCT c.id)::int AS contributions
+   FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN contributions c ON c.tenant_id=t.id
+   GROUP BY b.id ORDER BY contributions DESC LIMIT 10`),
+  pool.query("SELECT event_type,entity_type,created_at FROM lifecycle_events ORDER BY created_at DESC LIMIT 20")
+ ]);
+ res.json({ok:true,data:{totalContributionsGbp:Number(contrib.rows[0].gbp).toFixed(2),totalContributionsCount:contrib.rows[0].count,
+  totalPayoutsGbp:Number(payout.rows[0].gbp).toFixed(2),totalPayoutsCount:payout.rows[0].count,
+  topBranches:branches.rows,recentActivity:activity.rows.map(a=>({type:a.entity_type==='contribution'?'Contribution':a.entity_type,
+   description:a.event_type,createdAt:a.created_at}))}});
+}));
+router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const months=z.coerce.number().int().min(1).max(24).default(6).parse(req.query.months);
+ const result=await pool.query(`SELECT to_char(m.month,'YYYY-MM') AS month,
+  COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::numeric/100 AS fees_gbp
+  FROM generate_series(date_trunc('month',NOW())-($1::int-1)*interval '1 month',date_trunc('month',NOW()),interval '1 month') m(month)
+  LEFT JOIN payout_intents pi ON date_trunc('month',pi.created_at)=m.month GROUP BY m.month ORDER BY m.month`,[months]);
+ res.json({ok:true,data:result.rows.map(r=>({month:r.month,feesGbp:Number(r.fees_gbp).toFixed(2)}))});
+}));
+router.get('/super-admin/stats/fees-by-branch',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const result=await pool.query(`SELECT b.id,b.name,COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::numeric/100 AS fees_gbp
+  FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN payout_intents pi ON pi.tenant_id=t.id
+  GROUP BY b.id ORDER BY fees_gbp DESC`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,feesGbp:Number(r.fees_gbp).toFixed(2)}))});
+}));
+router.get('/super-admin/branches/:branchId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query(`SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,
+  (SELECT u.full_name FROM branch_admins ba JOIN users u ON u.id=ba.user_id WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) AS admin_name
+  FROM branches b WHERE b.id=$1`,[id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+ const r=result.rows[0];res.json({ok:true,data:{...r,contactEmail:r.contact_email,adminName:r.admin_name}});
+}));
+router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const result=await pool.query(`SELECT t.id,t.branch_id,t.configuration_id,t.tenant_sequence,t.capacity,t.status,
+  b.name AS branch_name,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,
+  COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS members
+  FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
+  LEFT JOIN tenant_members tm ON tm.tenant_id=t.id GROUP BY t.id,b.name,c.name ORDER BY t.created_at DESC LIMIT 500`);
+ res.json({ok:true,data:result.rows.map(r=>({...r,branchName:r.branch_name,name:r.configuration_name,
+  status:String(r.status).toUpperCase(),memberCount:r.members,configurationName:r.configuration_name}))});
+}));
+router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
+ const result=await pool.query(`SELECT t.id,t.tenant_sequence,t.capacity,t.status,c.name AS configuration_name,
+  COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS members
+  FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
+  WHERE t.branch_id=$1 GROUP BY t.id,c.name ORDER BY t.created_at DESC LIMIT 100`,[id]);
+ res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,name:r.configuration_name,status:String(r.status).toUpperCase(),memberCount:r.members}))}});
+}));
+
 export { router as legacyDashboardRoutes };
