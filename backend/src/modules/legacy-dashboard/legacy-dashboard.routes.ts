@@ -1,8 +1,11 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
+import { randomUUID } from 'node:crypto';
 import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
+import { uploadObject } from '../../utils/s3';
 
 const router = Router();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
@@ -353,6 +356,55 @@ router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(asy
   FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
   WHERE t.branch_id=$1 GROUP BY t.id,c.name ORDER BY t.created_at DESC LIMIT 100`,[id]);
  res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,name:r.configuration_name,status:String(r.status).toUpperCase(),memberCount:r.members}))}});
+}));
+
+
+const legacyReceiptUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1},
+ fileFilter:(_req,file,cb)=>{if(!['application/pdf','image/jpeg','image/png'].includes(file.mimetype))return cb(new AppError({code:'RECEIPT_TYPE_INVALID',httpStatus:400,message:'Receipt must be a PDF, JPEG or PNG'}));cb(null,true);}});
+router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
+ const file=req.file;if(!file)throw new AppError({code:'RECEIPT_FILE_REQUIRED',httpStatus:400,message:'Attach a receipt file'});
+ const me=await currentSaverTenant(req.auth!.userId);if(!me)throw new AppError({code:'TENANT_MEMBERSHIP_NOT_FOUND',httpStatus:404,message:'No active circle membership'});
+ const period=await pool.query("SELECT id FROM contribution_periods WHERE tenant_id=$1 AND status='open' ORDER BY period_number LIMIT 1",[me.tenant_id]);
+ if(!period.rowCount)throw new AppError({code:'CONTRIBUTION_PERIOD_CLOSED',httpStatus:409,message:'There is no open contribution period'});
+ const amount=Number(req.body.claimedAmount||me.contribution_amount_pence);
+ if(!Number.isSafeInteger(amount)||amount!==Number(me.contribution_amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:400,message:'Receipt amount must match the configured contribution'});
+ const key='receipts/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
+ await uploadObject(key,file.buffer,file.mimetype);
+ try{
+  const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,payment_reference)
+   VALUES($1,$2,$3,$4,$5,'manual',$6) ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET payment_reference=EXCLUDED.payment_reference
+   RETURNING id,tenant_id,period_id,tenant_member_id,amount_pence,status`,
+   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),String(req.body.claimedReference||'').slice(0,160)||null]);
+  const receipt=await pool.query("INSERT INTO receipts(contribution_id,storage_key,content_type,uploaded_by_user_id) VALUES($1,$2,$3,$4) RETURNING id,created_at",
+   [created.rows[0].id,key,file.mimetype,req.auth!.userId]);
+  res.status(201).json({ok:true,data:{contribution:created.rows[0],receipt:receipt.rows[0]}});
+ }catch(error){throw error;}
+}));
+router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.contributionId);
+ const found=await pool.query(`SELECT c.id,c.status,c.amount_pence,c.tenant_id,c.period_id,t.branch_id,tm.user_id
+  FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=$1`,[id]);
+ const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this contribution'});}
+ if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
+ const reference=z.string().trim().min(3).max(160).optional().parse(req.body.paymentReference||req.body.reference);
+ await pool.query("UPDATE contributions SET status='reconciled',payment_reference=COALESCE($1,payment_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[reference||null,id]);
+ await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
+  VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,reference||null]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
+  VALUES($1,$2,$3,'contribution',$4,'contribution_status_changed',$5,'reconciled')`,[c.branch_id,c.tenant_id,req.auth!.userId,id,c.status]);
+ res.json({ok:true,data:{id,status:'CONFIRMED'}});
+}));
+router.post('/branch-admin/contributions/:contributionId/reject',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.contributionId),reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const found=await pool.query("SELECT c.id,c.status,t.branch_id FROM contributions c JOIN tenants t ON t.id=c.tenant_id WHERE c.id=$1",[id]);
+ const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot reject this contribution'});}
+ if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
+ await pool.query("UPDATE contributions SET status='failed' WHERE id=$1",[id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,'contribution',$3,'contribution_status_changed',$4,'failed',$5::jsonb)`,[c.branch_id,req.auth!.userId,id,c.status,JSON.stringify({reason})]);
+ res.json({ok:true,data:{id,status:'FAILED'}});
 }));
 
 export { router as legacyDashboardRoutes };
