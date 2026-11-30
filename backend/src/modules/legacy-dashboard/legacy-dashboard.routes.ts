@@ -504,4 +504,70 @@ router.patch('/super-admin/branches/:branchId/onboarding/reject',requireAuth,asy
  res.json({ok:true,data:result.rows[0]});
 }));
 
+
+router.get('/branch-admin/payouts/saver-details/:userId',requireAuth,asyncRoute(async(req,res)=>{
+ const userId=z.string().uuid().parse(req.params.userId);
+ const access=await pool.query(`SELECT t.branch_id FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.user_id=$1 ORDER BY tm.joined_at DESC LIMIT 1`,[userId]);
+ if(!access.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[access.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot access this saver'});
+ }
+ throw new AppError({code:'SAVER_BANK_DETAILS_NOT_AVAILABLE',httpStatus:409,message:'Verified payout bank details are not stored in the current backend. Collecting or exposing bank details is disabled until secure bank-detail storage is implemented.'});
+}));
+router.post('/branch-admin/payouts/:intentId/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
+ const intentId=z.string().uuid().parse(req.params.intentId),file=req.file;
+ if(!file)throw new AppError({code:'RECEIPT_FILE_REQUIRED',httpStatus:400,message:'Attach a payout receipt'});
+ const found=await pool.query(`SELECT pi.id,pi.status,pi.net_payout_pence,t.branch_id,p.id AS payout_id
+  FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id LEFT JOIN payouts p ON p.payout_intent_id=pi.id WHERE pi.id=$1`,[intentId]);
+ const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot upload a payout receipt for this branch'});}
+ if(row.status!=='approved'||!row.payout_id)throw new AppError({code:'PAYOUT_NOT_APPROVED',httpStatus:409,message:'Approve the payout before uploading its payment receipt'});
+ const claimed=Number(req.body.claimedAmount);if(!Number.isSafeInteger(claimed)||claimed!==Number(row.net_payout_pence))throw new AppError({code:'PAYOUT_AMOUNT_MISMATCH',httpStatus:400,message:'Receipt amount must match the calculated net payout'});
+ const key='receipts/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
+ await uploadObject(key,file.buffer,file.mimetype);
+ const receipt=await pool.query("INSERT INTO receipts(payout_id,storage_key,content_type,uploaded_by_user_id) VALUES($1,$2,$3,$4) RETURNING id,created_at",[row.payout_id,key,file.mimetype,req.auth!.userId]);
+ res.status(201).json({ok:true,data:receipt.rows[0]});
+}));
+router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.intentId);
+ const found=await pool.query(`SELECT pi.*,t.branch_id,p.id AS payout_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id
+  LEFT JOIN payouts p ON p.payout_intent_id=pi.id WHERE pi.id=$1`,[id]);
+ const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this payout'});}
+ if(row.status!=='approved'||!row.payout_id)throw new AppError({code:'PAYOUT_NOT_APPROVED',httpStatus:409,message:'Payout must be approved before confirmation'});
+ const receipt=await pool.query("SELECT id FROM receipts WHERE payout_id=$1 ORDER BY created_at DESC LIMIT 1",[row.payout_id]);
+ if(!receipt.rowCount)throw new AppError({code:'PAYOUT_RECEIPT_REQUIRED',httpStatus:409,message:'Upload proof of payment before confirming this payout'});
+ const reference='PAYOUT-RECEIPT-'+receipt.rows[0].id;
+ await pool.query("UPDATE payout_intents SET status='paid' WHERE id=$1",[id]);
+ await pool.query("UPDATE payouts SET status='paid',payment_provider='manual',payment_reference=$1,paid_at=NOW() WHERE payout_intent_id=$2",[reference,id]);
+ await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
+  VALUES($1,$2,'payout_paid',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.net_payout_pence),id,reference]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,$3,'payout_intent',$4,'payout_status_changed',$5,'paid',$6::jsonb)`,
+  [row.branch_id,row.tenant_id,req.auth!.userId,id,row.status,JSON.stringify({receiptId:receipt.rows[0].id})]);
+ res.json({ok:true,data:{id,status:'PAID',paymentReference:reference}});
+}));
+router.post('/branch-admin/payouts/:intentId/fail',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.intentId),reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const found=await pool.query("SELECT pi.status,t.branch_id,pi.tenant_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id WHERE pi.id=$1",[id]);
+ const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot fail this payout'});}
+ if(!['pending','approved'].includes(row.status))throw new AppError({code:'INVALID_PAYOUT_TRANSITION',httpStatus:409,message:'Payout cannot be marked failed from its current state'});
+ await pool.query("UPDATE payout_intents SET status='failed' WHERE id=$1",[id]);
+ await pool.query("UPDATE payouts SET status='failed',failure_reason=$1 WHERE payout_intent_id=$2",[reason,id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,$3,'payout_intent',$4,'payout_status_changed',$5,'failed',$6::jsonb)`,
+  [row.branch_id,row.tenant_id,req.auth!.userId,id,row.status,JSON.stringify({reason})]);
+ res.json({ok:true,data:{id,status:'FAILED'}});
+}));
+router.post('/branch-admin/payouts/:intentId/retry',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.intentId);
+ const found=await pool.query("SELECT pi.status,t.branch_id,pi.tenant_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id WHERE pi.id=$1",[id]);
+ const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
+ if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot retry this payout'});}
+ if(row.status!=='failed')throw new AppError({code:'INVALID_PAYOUT_TRANSITION',httpStatus:409,message:'Only failed payouts can be retried'});
+ await pool.query("UPDATE payout_intents SET status='approved' WHERE id=$1",[id]);
+ await pool.query("UPDATE payouts SET status='pending',failure_reason=NULL,payment_reference=NULL,paid_at=NULL WHERE payout_intent_id=$1",[id]);
+ res.json({ok:true,data:{id,status:'APPROVED'}});
+}));
+
 export { router as legacyDashboardRoutes };
