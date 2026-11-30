@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { pool, withTransaction } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
-import { uploadObject, deleteObject } from '../../utils/s3';
+import { uploadObject, deleteObject, getPresignedDownloadUrl } from '../../utils/s3';
 import { encryptSensitiveField, decryptSensitiveField } from '../../utils/secure-fields';
 
 const router = Router();
@@ -92,15 +92,15 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
      LEFT JOIN tenants t ON t.id=tm.tenant_id
      LEFT JOIN branches b ON b.id=COALESCE(kr.branch_id,t.branch_id)
      WHERE kr.user_id=$1 ORDER BY kr.created_at DESC`,[req.auth!.userId]);
-  res.json({ok:true,data:result.rows.map(r=>({
+  res.json({ok:true,data:await Promise.all(result.rows.map(async r=>({
     id:r.id,tenantId:r.tenant_id,status:r.status==='approved'?'APPROVED':r.status==='rejected'?'REJECTED':
       r.status==='under_review'?'PENDING':'PENDING',
     provider:r.provider,providerReference:r.provider_reference,submittedAt:r.submitted_at,reviewedAt:r.reviewed_at,
     legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,
     sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
     accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,
-    selfieUrl:null,branchName:r.branch_name,tenantSequence:r.tenant_sequence
-  }))});
+    selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,branchName:r.branch_name,tenantSequence:r.tenant_sequence
+  }))) });
 }));
 
 router.get('/branch/:branchId/pending', requireAuth, asyncRoute(async (req, res) => {
