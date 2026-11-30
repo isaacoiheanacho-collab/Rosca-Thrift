@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
+import * as authService from '../auth/auth.service';
 
 const router = Router();
 const profileSchema = z.object({
@@ -55,6 +56,13 @@ router.patch('/me', requireAuth, asyncRoute(async (req, res) => {
     id: user.id, fullName: user.full_name, phone: user.phone_e164, email: user.email,
     role: user.role === 'MEMBER' ? 'SAVER' : user.role, phoneVerified: Boolean(user.phone_verified_at),
   }});
+}));
+
+
+router.patch('/me/password', requireAuth, asyncRoute(async(req,res)=>{
+ const input=z.object({currentPassword:z.string().min(1).max(256),newPassword:z.string().min(10).max(256)}).strict().parse(req.body);
+ const data=await authService.changePassword(req.auth!.userId,input.currentPassword,input.newPassword);
+ res.json({ok:true,data});
 }));
 
 export { router as usersRoutes };
