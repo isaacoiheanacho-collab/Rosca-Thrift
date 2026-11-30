@@ -129,6 +129,23 @@ export async function setPasswordAndRevokeSessions(userId: string, passwordHash:
   });
 }
 
+export async function createPasswordResetGrant(tokenHash: string, userId: string, expiresAt: Date): Promise<void> {
+  await pool.query(
+    'INSERT INTO auth_password_resets (token_hash, user_id, expires_at) VALUES ($1, $2, $3)',
+    [tokenHash, userId, expiresAt],
+  );
+}
+
+export async function consumePasswordResetGrant(tokenHash: string, userId: string): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE auth_password_resets SET consumed_at = NOW()
+     WHERE token_hash = $1 AND user_id = $2 AND consumed_at IS NULL AND expires_at > NOW()
+     RETURNING token_hash`,
+    [tokenHash, userId],
+  );
+  return Boolean(result.rowCount);
+}
+
 export async function promoteSuperAdmin(userId: string): Promise<UserRecord | null> {
   const result = await pool.query<UserRecord>(
     `UPDATE users SET role = 'SUPER_ADMIN', updated_at = NOW()
