@@ -60,7 +60,7 @@ router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT b.id, b.name, b.slug, b.status, b.contact_email, b.contact_phone, b.description, b.created_at, ba.status AS admin_status
      FROM branches b JOIN branch_admins ba ON ba.branch_id = b.id
-     WHERE ba.user_id = $1 ORDER BY b.created_at DESC`,
+     WHERE ba.user_id = $1 AND ba.status = 'active' ORDER BY b.created_at DESC`,
     [req.auth!.userId],
   );
   res.json({ ok: true, data: result.rows });
@@ -107,6 +107,11 @@ router.patch('/:branchId/admins/:userId',requireAuth,asyncRoute(async(req,res)=>
  const status=z.enum(['active','inactive']).parse(req.body.status);
  const result=await pool.query('UPDATE branch_admins SET status=$1 WHERE branch_id=$2 AND user_id=$3 RETURNING branch_id,user_id,status',[status,id,userId]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_ADMIN_NOT_FOUND',httpStatus:404,message:'Branch administrator not found'});
+ if(status==='active')await pool.query("UPDATE users SET role='BRANCH_ADMIN',updated_at=NOW() WHERE id=$1 AND role='MEMBER'",[userId]);
+ else {
+  const remaining=await pool.query("SELECT 1 FROM branch_admins WHERE user_id=$1 AND status='active' LIMIT 1",[userId]);
+  if(!remaining.rowCount)await pool.query("UPDATE users SET role='MEMBER',updated_at=NOW() WHERE id=$1 AND role='BRANCH_ADMIN'",[userId]);
+ }
  res.json({ok:true,data:result.rows[0]});
 }));
 export { router as branchesRoutes };
