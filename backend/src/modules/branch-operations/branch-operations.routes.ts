@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
+import { getPresignedDownloadUrl } from '../../utils/s3';
 import { requireAuth } from '../auth/auth.middleware';
 
 const router=Router();
@@ -49,14 +50,25 @@ router.get('/contributions',requireAuth,asyncRoute(async(req,res)=>{
  const q=querySchema.parse(req.query);await assertBranch(q.branchId,req.auth!.userId,req.auth!.role);
  const result=await pool.query(
   `SELECT co.id,co.tenant_id,co.period_id,cp.period_number,co.tenant_member_id,u.full_name,u.phone_e164,
-          tm.position,co.amount_pence,co.status,co.payment_reference,co.received_at,co.reconciled_at,co.created_at
-   FROM contributions co JOIN tenants t ON t.id=co.tenant_id
+          tm.position,cc.name AS configuration_name,co.amount_pence,co.status,co.payment_reference,co.received_at,co.reconciled_at,co.created_at,
+          rr.id AS receipt_id,rr.storage_key AS receipt_storage_key,rr.created_at AS receipt_created_at
+   FROM contributions co JOIN tenants t ON t.id=co.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
    JOIN contribution_periods cp ON cp.id=co.period_id
    JOIN tenant_members tm ON tm.id=co.tenant_member_id JOIN users u ON u.id=tm.user_id
+   LEFT JOIN LATERAL(SELECT id,storage_key,created_at FROM receipts WHERE contribution_id=co.id ORDER BY created_at DESC LIMIT 1) rr ON TRUE
    WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR co.tenant_id=$2) AND ($3::text IS NULL OR co.status=$3)
    ORDER BY co.created_at DESC,co.id DESC LIMIT $4 OFFSET $5`,
   [q.branchId,q.tenantId??null,q.status??null,q.limit,q.offset]);
- res.json({ok:true,data:result.rows,pagination:{limit:q.limit,offset:q.offset}});
+ const rows=await Promise.all(result.rows.map(async r=>{
+  const objectUrl=r.receipt_storage_key?await getPresignedDownloadUrl(r.receipt_storage_key,300):null;
+  const base={id:r.id,tenantId:r.tenant_id,tenantName:r.configuration_name,userName:r.full_name,
+   reference:r.payment_reference||('THRIFT-'+String(r.id).slice(0,8)),cycle:r.period_number,
+   amountPence:r.amount_pence,expectedAmountPence:r.amount_pence,
+   receipt:r.receipt_id?{id:r.receipt_id,claimedAmountPence:r.amount_pence,objectUrl}:null,
+   objectUrl,uploadedAt:r.receipt_created_at||r.created_at,confirmedAt:r.reconciled_at||r.received_at};
+  return {...base,status:String(r.status).toUpperCase(),rejectionReason:r.status==='failed'?'Receipt rejected by Branch Admin':null};
+ }));
+ res.json({ok:true,data:rows,pagination:{limit:q.limit,offset:q.offset}});
 }));
 router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const q=querySchema.parse(req.query);await assertBranch(q.branchId,req.auth!.userId,req.auth!.role);
