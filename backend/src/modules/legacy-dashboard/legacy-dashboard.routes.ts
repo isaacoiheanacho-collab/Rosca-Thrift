@@ -139,7 +139,7 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
   pool.query(`SELECT period_number,status,due_at FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number`,[me.tenant_id])
  ]);
  const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position));
- const statusMap={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
+ const statusMap:Record<string,string>={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
  const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows[0];
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
