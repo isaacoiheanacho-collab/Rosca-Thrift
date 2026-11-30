@@ -13,12 +13,12 @@ const pagination=(req:Request)=>({
 router.get('/memberships',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
  const result=await pool.query(
-  `SELECT t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,t.activated_at,t.schedule_start_at,t.schedule_end_at,
+  `SELECT t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,t.activated_at,t.schedule_start_at,t.schedule_end_at,b.name AS branch_name,
           tm.id AS tenant_member_id,tm.position,tm.registration_status,tm.onboarding_status,tm.verification_status,
           c.id AS configuration_id,c.name AS configuration_name,c.contribution_amount_pence,c.frequency,c.max_co_savers,c.duration_periods,c.maintenance_fee_bps,
           rv.vote AS renewal_vote,t.renewal_deadline_at,t.renewed_to_tenant_id
    FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id
-   JOIN circle_configurations c ON c.id=t.configuration_id
+   JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
    LEFT JOIN tenant_renewal_votes rv ON rv.tenant_id=t.id AND rv.user_id=tm.user_id
    WHERE tm.user_id=$1 ORDER BY tm.joined_at DESC,t.created_at DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
