@@ -544,13 +544,27 @@ router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
   hasReceipt:Boolean(row?.has_receipt),receiptStatus:row?.status==='failed'?'REJECTED':row?.has_receipt?'PENDING':null}});
 }));
 router.get('/tenants/me/receipts',requireAuth,asyncRoute(async(req,res)=>{
- const result=await pool.query(`SELECT r.id,r.contribution_id,r.payout_id,r.content_type,r.storage_key,r.created_at
-  FROM receipts r WHERE
-   (r.contribution_id IN(SELECT c.id FROM contributions c JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE tm.user_id=$1))
-   OR (r.payout_id IN(SELECT p.id FROM payouts p JOIN payout_intents pi ON pi.id=p.payout_intent_id
-     JOIN tenant_members tm ON tm.id=pi.recipient_member_id WHERE tm.user_id=$1))
+ const result=await pool.query(`SELECT r.id,r.contribution_id,r.payout_id,r.content_type,r.storage_key,r.created_at,
+  CASE WHEN r.payout_id IS NOT NULL THEN 'PAYOUT' ELSE 'CONTRIBUTION' END AS purpose,
+  COALESCE(cp.period_number,pi.collection_position) AS cycle,t.tenant_sequence AS tenure,cc.name AS tenant_name,
+  c.payment_reference AS contribution_reference,p.payment_reference AS payout_reference,
+  u.full_name AS uploaded_by_name
+  FROM receipts r
+  LEFT JOIN contributions c ON c.id=r.contribution_id
+  LEFT JOIN contribution_periods cp ON cp.id=c.period_id
+  LEFT JOIN payouts p ON p.id=r.payout_id
+  LEFT JOIN payout_intents pi ON pi.id=p.payout_intent_id
+  LEFT JOIN tenants t ON t.id=COALESCE(c.tenant_id,pi.tenant_id)
+  LEFT JOIN circle_configurations cc ON cc.id=t.configuration_id
+  LEFT JOIN users u ON u.id=r.uploaded_by_user_id
+  WHERE
+   (r.contribution_id IN(SELECT c2.id FROM contributions c2 JOIN tenant_members tm ON tm.id=c2.tenant_member_id WHERE tm.user_id=$1))
+   OR (r.payout_id IN(SELECT p2.id FROM payouts p2 JOIN payout_intents pi2 ON pi2.id=p2.payout_intent_id
+     JOIN tenant_members tm ON tm.id=pi2.recipient_member_id WHERE tm.user_id=$1))
   ORDER BY r.created_at DESC`,[req.auth!.userId]);
- res.json({ok:true,data:await Promise.all(result.rows.map(async r=>({...r,objectUrl:await getPresignedDownloadUrl(r.storage_key,300)})))});
+ res.json({ok:true,data:await Promise.all(result.rows.map(async r=>({...r,
+  intentReference:r.contribution_reference,payoutReference:r.payout_reference,tenantName:r.tenant_name,
+  uploadedByName:r.uploaded_by_name,objectUrl:await getPresignedDownloadUrl(r.storage_key,300)})))});
 }));
 router.get('/saver/pool-account',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
