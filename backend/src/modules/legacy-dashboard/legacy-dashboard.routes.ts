@@ -171,9 +171,9 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
  const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows[0];
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
-    currentCycle:currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
+    currentCycle:myPayout?.collection_position||currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
     contributionAmountPence:me.contribution_amount_pence,frequency:String(me.frequency).toUpperCase()},
-  mySlot:me.position,cycleComplete:currentPeriod?.status==='completed',
+  mySlot:me.position,cycleComplete:Boolean(myPayout),
   payoutIntent:myPayout?{id:myPayout.id,recipientSlot:myPayout.position,recipientName:myPayout.full_name,
    isMyTurn:Number(myPayout.position)===Number(me.position),grossPence:myPayout.gross_pool_pence,
    tvcAdjustmentPence:myPayout.tvc_adjustment_pence,potAfterTvcPence:myPayout.amount_after_tvc_pence,
