@@ -709,12 +709,14 @@ async function reminderRecipients(tenantId:string,branchId:string){
 }
 router.get('/branch-admin/contributions/tenants/:tenantId/reminder-preview',requireAuth,asyncRoute(async(req,res)=>{
  const tenantId=z.string().uuid().parse(req.params.tenantId);
- const tenant=await pool.query("SELECT branch_id FROM tenants WHERE id=$1",[tenantId]);
+ const tenant=await pool.query("SELECT branch_id,status FROM tenants WHERE id=$1",[tenantId]);
  if(!tenant.rowCount)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle group not found'});
  const branchId=tenant.rows[0].branch_id;
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[branchId,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot send reminders for this circle'});}
  const result=await reminderRecipients(tenantId,branchId);
- res.json({ok:true,data:{tenantId,recipientCount:result.rowCount,recipients:result.rows.map(r=>({userId:r.user_id,name:r.full_name,phone:r.phone_e164,periodNumber:r.period_number}))}});
+ const reason=tenant.rows[0].status!=='active'?'TENANT_NOT_ACTIVE':result.rowCount===0?'NO_OUTSTANDING_MEMBERS':null;
+ res.json({ok:true,data:{tenantId,recipientCount:result.rowCount,eligibleCount:result.rowCount,canSend:result.rowCount>0,reason,
+  recipients:result.rows.map(r=>({userId:r.user_id,name:r.full_name,phone:r.phone_e164,periodNumber:r.period_number}))}});
 }));
 router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,asyncRoute(async(req,res)=>{
  const tenantId=z.string().uuid().parse(req.params.tenantId);
