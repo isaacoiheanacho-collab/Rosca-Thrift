@@ -90,6 +90,15 @@ router.post('/', requireAuth, upload.single('file'), asyncRoute(async (req, res)
   }
 }));
 
+
+router.get('/',requireAuth,asyncRoute(async(req,res)=>{
+ const input=referenceSchema.parse({contributionId:req.query.contributionId,payoutId:req.query.payoutId});
+ await assertReceiptAccess(input,req.auth!.userId,req.auth!.role);
+ const where=input.contributionId?'contribution_id=$1':'payout_id=$1';
+ const ref=input.contributionId||input.payoutId;
+ const result=await pool.query(`SELECT id,contribution_id,payout_id,content_type,created_at FROM receipts WHERE ${where} ORDER BY created_at DESC`,[ref]);
+ res.json({ok:true,data:result.rows});
+}));
 router.get('/:receiptId', requireAuth, asyncRoute(async (req, res) => {
   const receiptId = z.string().uuid().parse(req.params.receiptId);
   const result = await pool.query<{id:string;storage_key:string;contribution_id:string|null;payout_id:string|null}>(

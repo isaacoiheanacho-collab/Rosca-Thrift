@@ -13,7 +13,8 @@ import { requestId } from './middleware/requestId';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { generalLimiter, authLimiter } from './middleware/rateLimit';
 import { authRoutes } from './modules/auth/auth.routes';
-import { branchesRoutes, circleConfigurationsRoutes, tenantsRoutes, usersRoutes, contributionsRoutes, payoutsRoutes, kycRoutes, poolAccountsRoutes, ledgerRoutes, notificationsRoutes, receiptsRoutes, statsRoutes, platformSettingsRoutes, renewalsRoutes, pushSubscriptionsRoutes, memberDataRoutes, superAdminRoutes, branchOperationsRoutes } from './modules';
+import { processPushQueue } from './utils/push';
+import { branchesRoutes, circleConfigurationsRoutes, tenantsRoutes, usersRoutes, contributionsRoutes, payoutsRoutes, kycRoutes, poolAccountsRoutes, ledgerRoutes, notificationsRoutes, receiptsRoutes, statsRoutes, platformSettingsRoutes, renewalsRoutes, pushSubscriptionsRoutes, memberDataRoutes, superAdminRoutes, branchOperationsRoutes, consentsRoutes } from './modules';
 
 const app = express();
 
@@ -56,6 +57,7 @@ app.get('/', (_req: Request, res: Response) => {
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/branches', branchesRoutes);
 app.use('/api/users', usersRoutes);
+app.use('/api/consents', consentsRoutes);
 app.use('/api/kyc', kycRoutes);
 app.use('/api/branch-admin/kyc', kycRoutes);
 app.use('/api/circle-configurations', circleConfigurationsRoutes);
@@ -93,6 +95,9 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 httpServer.listen(env.PORT, () => {
   logger.info(`ROSCA backend listening on http://localhost:${env.PORT}`);
+  void processPushQueue();
+  const pushWorker = setInterval(() => void processPushQueue(), 15000);
+  pushWorker.unref();
   logger.info(`Health check: http://localhost:${env.PORT}/health`);
 });
 

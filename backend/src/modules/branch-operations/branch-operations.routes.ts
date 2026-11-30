@@ -62,7 +62,7 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
   `SELECT pi.id,pi.tenant_id,pi.collection_position,tm.user_id,u.full_name,u.phone_e164,
           pi.gross_pool_pence,pi.tvc_adjustment_pence,pi.amount_after_tvc_pence,pi.platform_fee_bps,
           pi.platform_fee_pence,pi.net_payout_pence,pi.status,pi.approved_at,pi.created_at,
-          p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,p.failure_reason
+          p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,p.failure_reason
    FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id
    JOIN tenant_members tm ON tm.id=pi.recipient_member_id JOIN users u ON u.id=tm.user_id
    LEFT JOIN payouts p ON p.payout_intent_id=pi.id

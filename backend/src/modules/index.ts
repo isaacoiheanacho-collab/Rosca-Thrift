@@ -16,3 +16,4 @@ export { pushSubscriptionsRoutes } from './push-subscriptions/push-subscriptions
 export { memberDataRoutes } from './member-data/member-data.routes';
 export { superAdminRoutes } from './super-admin/super-admin.routes';
 export { branchOperationsRoutes } from './branch-operations/branch-operations.routes';
+export { consentsRoutes } from './consents/consents.routes';

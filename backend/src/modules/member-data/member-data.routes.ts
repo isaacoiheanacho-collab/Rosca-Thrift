@@ -57,7 +57,7 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const result=await pool.query(
   `SELECT pi.id,pi.tenant_id,pi.collection_position,pi.gross_pool_pence,pi.tvc_adjustment_pence,
           pi.amount_after_tvc_pence,pi.platform_fee_bps,pi.platform_fee_pence,pi.net_payout_pence,
-          pi.status,pi.approved_at,pi.created_at,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at
+          pi.status,pi.approved_at,pi.created_at,p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at
    FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
    LEFT JOIN payouts p ON p.payout_intent_id=pi.id
    WHERE tm.user_id=$1 ORDER BY pi.created_at DESC,pi.id DESC LIMIT $2 OFFSET $3`,

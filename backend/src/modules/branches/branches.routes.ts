@@ -18,7 +18,7 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
     const existing = await tx.query('SELECT id FROM branches WHERE slug = $1', [input.slug]);
     if (existing.rowCount) throw new AppError({ code: 'BRANCH_SLUG_TAKEN', httpStatus: 409, message: 'That branch address is already in use' });
     const created = await tx.query<{id:string;name:string;slug:string;status:string;created_at:Date}>(
-      'INSERT INTO branches (name, slug) VALUES ($1, $2) RETURNING id, name, slug, status, created_at',
+      'INSERT INTO branches (name, slug, status) VALUES ($1, $2, \'pending\') RETURNING id, name, slug, status, created_at',
       [input.name, input.slug],
     );
     const row = created.rows[0];
@@ -54,7 +54,7 @@ router.get('/:slug/public', asyncRoute(async (req, res) => {
 
 router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
-    `SELECT b.id, b.name, b.slug, b.status, b.created_at, ba.status AS admin_status
+    `SELECT b.id, b.name, b.slug, b.status, b.contact_email, b.contact_phone, b.description, b.created_at, ba.status AS admin_status
      FROM branches b JOIN branch_admins ba ON ba.branch_id = b.id
      WHERE ba.user_id = $1 ORDER BY b.created_at DESC`,
     [req.auth!.userId],
@@ -62,4 +62,38 @@ router.get('/mine', requireAuth, asyncRoute(async (req, res) => {
   res.json({ ok: true, data: result.rows });
 }));
 
+
+async function requireBranchAdmin(branchId:string,userId:string,role:string){
+ if(role==='SUPER_ADMIN')return;
+ const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[branchId,userId]);
+ if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You do not administer this branch'});
+}
+router.get('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ const result=await pool.query('SELECT id,name,slug,status,contact_email,contact_phone,description,created_at FROM branches WHERE id=$1',[id]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
+ res.json({ok:true,data:result.rows[0]});
+}));
+router.patch('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ const input=z.object({name:z.string().trim().min(2).max(120),contactEmail:z.string().email().max(254).nullable(),contactPhone:z.string().trim().max(24).nullable(),description:z.string().trim().max(1000).nullable()}).strict().parse(req.body);
+ const result=await pool.query(`UPDATE branches SET name=$1,contact_email=$2,contact_phone=$3,description=$4 WHERE id=$5
+ RETURNING id,name,slug,status,contact_email,contact_phone,description`,[input.name,input.contactEmail,input.contactPhone,input.description,id]);
+ res.json({ok:true,data:result.rows[0]});
+}));
+router.get('/:branchId/admins',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,ba.status,ba.created_at
+ FROM branch_admins ba JOIN users u ON u.id=ba.user_id WHERE ba.branch_id=$1 ORDER BY ba.created_at`,[id]);
+ res.json({ok:true,data:result.rows});
+}));
+router.patch('/:branchId/admins/:userId',requireAuth,asyncRoute(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.branchId),userId=z.string().uuid().parse(req.params.userId);
+ await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
+ if(userId===req.auth!.userId)throw new AppError({code:'SELF_ADMIN_CHANGE_FORBIDDEN',httpStatus:409,message:'You cannot change your own branch administrator access'});
+ const status=z.enum(['active','inactive']).parse(req.body.status);
+ const result=await pool.query('UPDATE branch_admins SET status=$1 WHERE branch_id=$2 AND user_id=$3 RETURNING branch_id,user_id,status',[status,id,userId]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_ADMIN_NOT_FOUND',httpStatus:404,message:'Branch administrator not found'});
+ res.json({ok:true,data:result.rows[0]});
+}));
 export { router as branchesRoutes };
