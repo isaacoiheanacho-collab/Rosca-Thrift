@@ -2,7 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import multer from 'multer';
 import { randomUUID } from 'node:crypto';
-import { pool, withTransaction } from '../../db';
+import { pool } from '../../db';
 import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
 import { uploadObject, deleteObject, getPresignedDownloadUrl } from '../../utils/s3';
