@@ -74,10 +74,10 @@ async function requireBranchAdmin(branchId:string,userId:string,role:string){
 }
 router.get('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
- const result=await pool.query('SELECT id,name,slug,status,contact_email,contact_phone,description,created_at FROM branches WHERE id=$1',[id]);
+ const result=await pool.query('SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,pc.about_text,pc.terms_text,pc.privacy_text FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id WHERE b.id=$1',[id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
  const row=result.rows[0];
- res.json({ok:true,data:{...row,contactEmail:row.contact_email,contactPhone:row.contact_phone,aboutText:row.description,
+ res.json({ok:true,data:{...row,contactEmail:row.contact_email,contactPhone:row.contact_phone,aboutText:row.about_text ?? row.description,branchTerms:row.terms_text ?? '',branchPrivacy:row.privacy_text ?? '',
   description:row.description,branchId:row.id}});
 }));
 router.patch('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
