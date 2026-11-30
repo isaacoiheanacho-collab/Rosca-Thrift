@@ -57,11 +57,17 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const result=await pool.query(
   `SELECT pi.id,pi.tenant_id,pi.collection_position,pi.gross_pool_pence,pi.tvc_adjustment_pence,
           pi.amount_after_tvc_pence,pi.platform_fee_bps,pi.platform_fee_pence,pi.net_payout_pence,
-          pi.status,pi.approved_at,pi.created_at,p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at
+          pi.status,pi.approved_at,pi.created_at,p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,
+          t.tenant_sequence,cc.name AS tenant_name,cp.due_at
    FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
+   JOIN tenants t ON t.id=pi.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
+   LEFT JOIN contribution_periods cp ON cp.tenant_id=pi.tenant_id AND cp.period_number=pi.collection_position
    LEFT JOIN payouts p ON p.payout_intent_id=pi.id
    WHERE tm.user_id=$1 ORDER BY pi.created_at DESC,pi.id DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
- res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+ res.json({ok:true,data:result.rows.map(r=>({...r,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.collection_position,dueDate:r.due_at,
+  grossPence:r.gross_pool_pence,tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
+  platformFeeBps:r.platform_fee_bps,platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
+  state:r.status==='paid'?'CONFIRMED':String(r.status).toUpperCase(),reference:r.payment_reference||r.id})),pagination:{limit,offset}});
 }));
 export {router as memberDataRoutes};
