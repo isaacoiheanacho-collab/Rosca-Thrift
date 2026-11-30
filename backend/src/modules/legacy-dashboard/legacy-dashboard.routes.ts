@@ -666,7 +666,7 @@ router.patch('/super-admin/branches/:branchId/onboarding/approve',requireAuth,as
 router.patch('/super-admin/branches/:branchId/onboarding/reject',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
- const result=await pool.query("UPDATE branches SET status='inactive' WHERE id=$1 RETURNING id,name,slug,status",[id]);
+ const result=await pool.query("UPDATE branches SET status='rejected' WHERE id=$1 RETURNING id,name,slug,status",[id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
   VALUES($1,$2,'branch',$1,'branch_onboarding_rejected','pending','inactive',$3::jsonb)`,[id,req.auth!.userId,JSON.stringify({reason})]);
