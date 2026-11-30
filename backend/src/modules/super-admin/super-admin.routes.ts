@@ -12,14 +12,18 @@ const paging=(req:Request)=>({limit:z.coerce.number().int().min(1).max(100).defa
 router.get('/branches',requireAuth,asyncRoute(async(req,res)=>{
  superOnly(req); const {limit,offset}=paging(req);
  const result=await pool.query(
-  `SELECT b.id,b.name,b.slug,b.status,b.created_at,
+  `SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,
+          (SELECT u.full_name FROM branch_admins ba JOIN users u ON u.id=ba.user_id
+           WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) AS admin_name,
           COUNT(DISTINCT cc.id)::int AS configuration_count,
           COUNT(DISTINCT t.id)::int AS tenant_count,
           COUNT(DISTINCT tm.id) FILTER(WHERE tm.registration_status='registered')::int AS registered_members
    FROM branches b LEFT JOIN circle_configurations cc ON cc.branch_id=b.id
    LEFT JOIN tenants t ON t.branch_id=b.id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
    GROUP BY b.id ORDER BY b.created_at DESC LIMIT $1 OFFSET $2`,[limit,offset]);
- res.json({ok:true,data:result.rows,pagination:{limit,offset}});
+ res.json({ok:true,data:result.rows.map(r=>({...r,onboardingStatus:String(r.status).toUpperCase(),
+  contactEmail:r.contact_email,contactPhone:r.contact_phone,adminName:r.admin_name,
+  configurationCount:r.configuration_count,tenantCount:r.tenant_count,registeredMembers:r.registered_members})),pagination:{limit,offset}});
 }));
 router.get('/tenants',requireAuth,asyncRoute(async(req,res)=>{
  superOnly(req); const {limit,offset}=paging(req);
