@@ -127,3 +127,29 @@ DROP TRIGGER IF EXISTS payout_intent_requires_approved_platform_fee ON payout_in
 CREATE TRIGGER payout_intent_requires_approved_platform_fee
 BEFORE UPDATE OF status ON payout_intents
 FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_intent_paid();
+
+-- Verify that a submitted payment is for the exact fee and branch on its payout.
+CREATE OR REPLACE FUNCTION validate_platform_fee_payment()
+RETURNS TRIGGER AS $$
+DECLARE
+  expected_fee BIGINT;
+  expected_branch UUID;
+BEGIN
+  SELECT pi.platform_fee_pence, t.branch_id
+    INTO expected_fee, expected_branch
+    FROM payout_intents pi JOIN tenants t ON t.id = pi.tenant_id
+    WHERE pi.id = NEW.payout_intent_id;
+  IF expected_fee IS NULL OR expected_branch IS NULL THEN
+    RAISE EXCEPTION 'Payout intent for platform fee payment does not exist';
+  END IF;
+  IF NEW.amount_pence <> expected_fee OR NEW.branch_id <> expected_branch THEN
+    RAISE EXCEPTION 'Platform fee payment must match the payout fee and owning branch';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS platform_fee_payment_matches_payout ON platform_maintenance_fee_payments;
+CREATE TRIGGER platform_fee_payment_matches_payout
+BEFORE INSERT OR UPDATE ON platform_maintenance_fee_payments
+FOR EACH ROW EXECUTE FUNCTION validate_platform_fee_payment();
