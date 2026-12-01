@@ -657,21 +657,21 @@ router.get('/users/admin/savers',requireAuth,asyncRoute(async(req,res)=>{
 }));
 router.get('/users/admin/savers/:saverId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.saverId);
- const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,u.created_at,kr.id AS kyc_id,kr.status AS kyc_status,
-  kr.provider,kr.provider_reference,kr.submitted_at,kr.reviewed_at,kr.legal_name,kr.account_name,kr.bank_name,
-  kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.selfie_storage_key,
+ const result=await pool.query(`SELECT u.id,u.full_name,u.phone_e164,u.email,u.created_at,
+  kr.id AS kyc_id,kr.status AS kyc_status,kr.provider,kr.provider_reference,kr.submitted_at,kr.reviewed_at,
   t.id AS tenant_id,t.tenant_sequence,t.status AS tenant_status,tm.position,
   b.name AS branch_name,c.name AS tenant_name
-  FROM users u LEFT JOIN LATERAL(SELECT * FROM kyc_records k WHERE k.user_id=u.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
+  FROM users u LEFT JOIN LATERAL(SELECT id,status,provider,provider_reference,submitted_at,reviewed_at
+    FROM kyc_records k WHERE k.user_id=u.id ORDER BY created_at DESC LIMIT 1) kr ON TRUE
   LEFT JOIN LATERAL(SELECT * FROM tenant_members m WHERE m.user_id=u.id AND m.registration_status='registered' ORDER BY joined_at DESC LIMIT 1) tm ON TRUE
   LEFT JOIN tenants t ON t.id=tm.tenant_id LEFT JOIN branches b ON b.id=t.branch_id
   LEFT JOIN circle_configurations c ON c.id=t.configuration_id WHERE u.id=$1`,[id]);
  if(!result.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
- const r=result.rows[0];res.json({ok:true,data:{...r,full_name:r.full_name,phone:r.phone_e164,created_at:r.created_at,kyc_id:r.kyc_id,kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED',
-  sort_code:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
-  account_number:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,
-  selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,
-  tenant:{id:r.tenant_id,name:r.tenant_name,status:r.tenant_status?String(r.tenant_status).toUpperCase():null,position:r.position}}});
+ const r=result.rows[0];res.json({ok:true,data:{id:r.id,full_name:r.full_name,phone:r.phone_e164,email:r.email,created_at:r.created_at,
+  kyc_id:r.kyc_id,kyc_status:r.kyc_status?String(r.kyc_status).toUpperCase():'NOT_SUBMITTED',
+  kycProvider:r.provider,kycReference:r.provider_reference,kycSubmittedAt:r.submitted_at,kycReviewedAt:r.reviewed_at,
+  tenant:{id:r.tenant_id,name:r.tenant_name,status:r.tenant_status?String(r.tenant_status).toUpperCase():null,position:r.position},
+  branchName:r.branch_name,tenantSequence:r.tenant_sequence}});
 }));
 router.get('/super-admin/tenants/:tenantId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.tenantId);
