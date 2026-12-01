@@ -76,7 +76,7 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
   `SELECT pi.id,pi.tenant_id,pi.collection_position,tm.user_id,tm.position,u.full_name,u.phone_e164,
           t.tenant_sequence,t.capacity,cc.name AS configuration_name,cp.due_at,
           pi.gross_pool_pence,pi.tvc_adjustment_pence,pi.amount_after_tvc_pence,pi.platform_fee_bps,
-          pi.platform_fee_pence,pi.net_payout_pence,pi.status,pi.approved_at,pi.created_at,
+          pi.platform_fee_pence,pi.net_payout_pence,pi.status,pi.approved_at,pi.created_at,\n          fp.status AS fee_payment_status,fp.transfer_reference AS fee_transfer_reference,fp.rejection_reason AS fee_rejection_reason,fp.created_at AS fee_submitted_at,
           p.id AS payout_id,p.status AS payment_status,p.payment_provider,p.payment_reference,p.paid_at,p.failure_reason,
           rr.id AS receipt_id,rr.storage_key AS receipt_storage_key
    FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
@@ -91,7 +91,7 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
   id:r.id,tenantId:r.tenant_id,tenantName:r.configuration_name,cycle:r.collection_position,tenure:r.tenant_sequence,
   recipientUserId:r.user_id,recipientName:r.full_name,recipientSlot:r.position,dueDate:r.due_at,createdAt:r.created_at,
   grossPence:r.gross_pool_pence,tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
-  platformFeeBps:r.platform_fee_bps,platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
+  platformFeeBps:r.platform_fee_bps,platformFeePence:r.platform_fee_pence,\n  feePaymentStatus:r.fee_payment_status?String(r.fee_payment_status).toUpperCase():'NOT_SUBMITTED',\n  feeTransferReference:r.fee_transfer_reference||null,feeRejectionReason:r.fee_rejection_reason||null,feeSubmittedAt:r.fee_submitted_at||null,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
   state:r.status==='paid'?'CONFIRMED':r.status==='approved'&&r.receipt_id?'RECEIPT_UPLOADED':String(r.status).toUpperCase(),
   hasReceipt:Boolean(r.receipt_id),reference:r.payment_reference||r.id,payoutReceiptUrl:r.receipt_storage_key?await getPresignedDownloadUrl(r.receipt_storage_key,300):null,
   confirmedAt:r.paid_at,failureReason:r.failure_reason
