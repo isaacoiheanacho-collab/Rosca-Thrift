@@ -131,17 +131,19 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
     if (input.status === 'reversed' && intent.renewed_to_tenant_id) {
       throw new AppError({ code: 'RENEWED_CYCLE_EXISTS', httpStatus: 409, message: 'A payout cannot be reversed after the circle has renewed; resolve the new cycle separately' });
     }
-    if (input.status === 'paid' && !input.paymentReference) {
-      throw new AppError({ code: 'PAYMENT_REFERENCE_REQUIRED', httpStatus: 400, message: 'A payment reference is required to confirm payout' });
-    }
-    if (input.status === 'paid') {
+    if (input.status === 'approved' || input.status === 'paid') {
       const feePayment = await tx.query<{status:string}>(
         'SELECT status FROM platform_maintenance_fee_payments WHERE payout_intent_id = $1 FOR UPDATE',
         [intentId],
       );
       if (BigInt(intent.platform_fee_pence) > 0n && (!feePayment.rowCount || feePayment.rows[0].status !== 'approved')) {
-        throw new AppError({ code: 'PLATFORM_FEE_NOT_APPROVED', httpStatus: 409, message: 'Super Admin must approve the platform maintenance-fee payment before the saver payout can be confirmed' });
+        throw new AppError({ code: 'PLATFORM_FEE_NOT_APPROVED', httpStatus: 409, message: 'Super Admin must approve the platform maintenance-fee payment before the saver payout can be approved or released' });
       }
+    }
+    if (input.status === 'paid' && !input.paymentReference) {
+      throw new AppError({ code: 'PAYMENT_REFERENCE_REQUIRED', httpStatus: 400, message: 'A payment reference is required to confirm payout' });
+    }
+    if (input.status === 'paid') {
       const payoutRow = await tx.query<{id:string}>('SELECT id FROM payouts WHERE payout_intent_id = $1 FOR UPDATE', [intentId]);
       if (!payoutRow.rowCount) throw new AppError({ code: 'PAYOUT_RECORD_MISSING', httpStatus: 409, message: 'The payout must be approved before it can be paid' });
       const receipt = await tx.query('SELECT id FROM receipts WHERE payout_id = $1 LIMIT 1', [payoutRow.rows[0].id]);
