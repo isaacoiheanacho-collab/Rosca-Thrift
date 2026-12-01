@@ -278,18 +278,38 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
  const configurationId=req.query.configurationId?z.string().uuid().parse(req.query.configurationId):null;
  const limit=z.coerce.number().int().min(1).max(100).default(100).parse(req.query.limit);
  const offset=z.coerce.number().int().min(0).max(1000000).default(0).parse(req.query.offset);
- const result=await pool.query(`SELECT COUNT(*) OVER()::int AS total_count,kr.id,kr.user_id,kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,
-   kr.submitted_at,kr.reviewed_at,kr.legal_name,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,kr.selfie_storage_key,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
+ const result=await pool.query(`SELECT COUNT(*) OVER()::int AS total_count,kr.id,kr.user_id,tm.user_id AS member_user_id,
+   kr.tenant_member_id,kr.status,kr.provider,kr.provider_reference,kr.submitted_at,kr.reviewed_at,
+   kr.legal_name,kr.account_name,kr.bank_name,kr.sort_code_ciphertext,kr.account_number_ciphertext,
+   kr.selfie_storage_key,u.full_name,u.phone_e164,t.id AS tenant_id,t.tenant_sequence,tm.position,
    c.name AS configuration_name
-   FROM kyc_records kr JOIN users u ON u.id=kr.user_id JOIN tenant_members tm ON tm.id=kr.tenant_member_id
-   JOIN tenants t ON t.id=tm.tenant_id JOIN circle_configurations c ON c.id=t.configuration_id
+   FROM tenants t
+   JOIN circle_configurations c ON c.id=t.configuration_id
+   JOIN tenant_members tm ON tm.tenant_id=t.id AND tm.registration_status='registered'
+   JOIN users u ON u.id=tm.user_id
+   LEFT JOIN LATERAL(
+     SELECT k.* FROM kyc_records k WHERE k.tenant_member_id=tm.id
+     ORDER BY k.submitted_at DESC NULLS LAST,k.created_at DESC LIMIT 1
+   ) kr ON TRUE
    WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.id=$2) AND ($3::uuid IS NULL OR t.configuration_id=$3)
-    AND ($4::text IS NULL OR ($4='pending' AND kr.status IN('pending','submitted','under_review')) OR kr.status=$4)
-   ORDER BY kr.submitted_at DESC NULLS LAST LIMIT $5 OFFSET $6`,[branchId,tenantId,configurationId,requestedStatus,limit,offset]);
+    AND ($4::text IS NULL OR $4='all'
+      OR ($4='pending' AND COALESCE(kr.status,'not_submitted') IN('pending','submitted','under_review'))
+      OR ($4='not_submitted' AND kr.id IS NULL)
+      OR LOWER(COALESCE(kr.status,'not_submitted'))=$4)
+   ORDER BY kr.submitted_at DESC NULLS LAST,tm.joined_at ASC LIMIT $5 OFFSET $6`,
+  [branchId,tenantId,configurationId,requestedStatus,limit,offset]);
  const submissions=await Promise.all(result.rows.map(async r=>({...r,
-  status:['pending','submitted'].includes(String(r.status).toLowerCase())?'PENDING':String(r.status).toLowerCase()==='under_review'?'UNDER_REVIEW':String(r.status).toUpperCase(),
-  fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,tenantSequence:r.tenant_sequence,position:r.position,
-  configurationName:r.configuration_name,tenantName:r.configuration_name,legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,createdAt:r.submitted_at,updatedAt:r.reviewed_at})));
+  id:r.id||null,
+  status:!r.id?'NOT_SUBMITTED':['pending','submitted'].includes(String(r.status).toLowerCase())?'PENDING':
+   String(r.status).toLowerCase()==='under_review'?'UNDER_REVIEW':String(r.status).toUpperCase(),
+  userId:r.member_user_id,fullName:r.full_name,phone:r.phone_e164,tenantId:r.tenant_id,
+  tenantSequence:r.tenant_sequence,position:r.position,configurationName:r.configuration_name,
+  tenantName:r.configuration_name,legalName:r.legal_name,accountName:r.account_name,bankName:r.bank_name,
+  sortCode:r.sort_code_ciphertext?decryptSensitiveField(r.sort_code_ciphertext):null,
+  accountNumber:r.account_number_ciphertext?decryptSensitiveField(r.account_number_ciphertext):null,
+  selfieUrl:r.selfie_storage_key?await getPresignedDownloadUrl(r.selfie_storage_key,300):null,
+  createdAt:r.submitted_at,updatedAt:r.reviewed_at
+ })));
  res.json({ok:true,data:{submissions,total:Number(result.rows[0]?.total_count||0),limit,offset}});
 }));
 async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|'rejected'){
