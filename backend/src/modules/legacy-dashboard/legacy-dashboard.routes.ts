@@ -7,7 +7,7 @@ import { AppError } from '../../errors/AppError';
 import { requireAuth } from '../auth/auth.middleware';
 import { uploadObject, getPresignedDownloadUrl, deleteObject } from '../../utils/s3';
 import { sendSms } from '../../utils/sms';
-import { decryptSensitiveField } from '../../utils/secure-fields';
+import { decryptSensitiveField, encryptSensitiveField } from '../../utils/secure-fields';
 import { calculatePayout } from '../payouts/payout-calculator';
 
 const router = Router();
@@ -344,10 +344,9 @@ async function reviewLegacyKyc(req:Request,res:Response,decision:'approved'|'rej
  const result=await pool.query(`SELECT kr.id,kr.status,kr.tenant_member_id,t.id AS tenant_id,t.branch_id,kr.user_id
   FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1::uuid`,[id]);
  const row=result.rows[0];if(!row)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
- if(req.auth!.role!=='SUPER_ADMIN'){
-  const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1::uuid AND user_id=$2::uuid AND status='active'",[row.branch_id,req.auth!.userId]);
-  if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot review this KYC submission'});
- }
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can review saver KYC'});
+ const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1::uuid AND user_id=$2::uuid AND status='active'",[row.branch_id,req.auth!.userId]);
+ if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot review KYC for this community'});
  if(!['submitted','under_review'].includes(row.status))throw new AppError({code:'KYC_ALREADY_REVIEWED',httpStatus:409,message:'This KYC submission has already been decided'});
  const next=decision;
  await pool.query(`UPDATE kyc_records SET status=$1,reviewed_at=NOW(),reviewed_by_user_id=$2::uuid WHERE id=$3::uuid`,[next,req.auth!.userId,id]);
@@ -364,20 +363,9 @@ async function reviewLegacyKyc(req:Request,res:Response,decision:'approved'|'rej
 }
 router.patch('/branch-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'approved');}));
 router.patch('/branch-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'rejected');}));
-router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{
- if(req.auth!.role!=='SUPER_ADMIN')throw new AppError({code:'SUPER_ADMIN_REQUIRED',httpStatus:403,message:'Only a Super Admin can confirm KYC'});
- const id=z.string().uuid().parse(req.params.id);
- const row=await pool.query(`SELECT kr.id,kr.status,kr.tenant_member_id,kr.user_id,t.id AS tenant_id,t.branch_id
-  FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
- if(!row.rowCount)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
- if(row.rows[0].status!=='under_review')throw new AppError({code:'BRANCH_REVIEW_REQUIRED',httpStatus:409,message:'Branch Admin review must be completed first'});
- await pool.query("UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1::uuid WHERE id=$2::uuid",[req.auth!.userId,id]);
- await pool.query("UPDATE tenant_members SET onboarding_status='approved',verification_status='approved',verified_at=NOW() WHERE id=$1",[row.rows[0].tenant_member_id]);
- await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at) VALUES($1,$2,'in_app','kyc.approved',$3::jsonb,'sent',NOW())`,[row.rows[0].user_id,row.rows[0].tenant_id,JSON.stringify({kycId:id,status:'approved'})]);
- await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
-  VALUES($1,$2,$3,'kyc_record',$4,'kyc_super_admin_confirmed','under_review','approved')`,
-  [row.rows[0].branch_id,row.rows[0].tenant_id,req.auth!.userId,id]);
- res.json({ok:true,data:{id,status:'APPROVED'}});
+router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,_res)=>{
+ superAdminOnly(req);
+ throw new AppError({code:'SAVER_KYC_BRANCH_ADMIN_ONLY',httpStatus:403,message:'Saver KYC is reviewed and approved only by the Branch Admin. Super Admin approval is reserved for Branch Admin KYC.'});
 }));
 
 
@@ -731,7 +719,7 @@ router.get('/branch-admin/payouts/saver-details/:userId',requireAuth,asyncRoute(
  const result=await pool.query(`SELECT legal_name,account_name,bank_name,sort_code_ciphertext,account_number_ciphertext
   FROM kyc_records WHERE user_id=$1 AND tenant_member_id IS NOT NULL AND status='approved'
   ORDER BY reviewed_at DESC NULLS LAST,created_at DESC LIMIT 1`,[userId]);
- if(!result.rowCount)throw new AppError({code:'SAVER_BANK_DETAILS_NOT_APPROVED',httpStatus:409,message:'The saver has no Super Admin-approved payout bank details'});
+ if(!result.rowCount)throw new AppError({code:'SAVER_BANK_DETAILS_NOT_APPROVED',httpStatus:409,message:'The saver has no Branch Admin-approved payout bank details'});
  const r=result.rows[0];res.json({ok:true,data:{legal_name:r.legal_name,account_name:r.account_name,bank_name:r.bank_name,
   sort_code:decryptSensitiveField(r.sort_code_ciphertext),account_number:decryptSensitiveField(r.account_number_ciphertext)}});
 }));
@@ -755,7 +743,10 @@ router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(asy
   LEFT JOIN payouts p ON p.payout_intent_id=pi.id WHERE pi.id=$1`,[id]);
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm this payout'});}
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can confirm saver payouts'});
  if(row.status!=='approved'||!row.payout_id)throw new AppError({code:'PAYOUT_NOT_APPROVED',httpStatus:409,message:'Payout must be approved before confirmation'});
+ const fee=await pool.query("SELECT status FROM platform_maintenance_fee_payments WHERE payout_intent_id=$1",[id]);
+ if(BigInt(row.platform_fee_pence)>0n&&(!fee.rowCount||fee.rows[0].status!=='approved'))throw new AppError({code:'PLATFORM_FEE_NOT_APPROVED',httpStatus:409,message:'Super Admin must approve the platform maintenance-fee payment before the saver payout can be confirmed'});
  const receipt=await pool.query("SELECT id FROM receipts WHERE payout_id=$1 ORDER BY created_at DESC LIMIT 1",[row.payout_id]);
  if(!receipt.rowCount)throw new AppError({code:'PAYOUT_RECEIPT_REQUIRED',httpStatus:409,message:'Upload proof of payment before confirming this payout'});
  const reference='PAYOUT-RECEIPT-'+receipt.rows[0].id;
@@ -836,18 +827,7 @@ router.patch('/branch-admin/branches/:branchId/content',requireAuth,asyncRoute(a
 }));
 
 
-router.get('/branch-admin/payouts/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
- await branchForUser(req);
- res.json({ok:true,data:null});
-}));
-router.get('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
- superAdminOnly(req);
- res.json({ok:true,data:null});
-}));
-router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,_res)=>{
- superAdminOnly(req);
- throw new AppError({code:'MAINTENANCE_ACCOUNT_RETIRED',httpStatus:409,message:'Platform fees are now withheld automatically from each payout. Configure the fee percentage under Platform Settings.'});
-}));
+
 router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
  const state=String(req.query.state||'ALL').toUpperCase();
@@ -951,12 +931,122 @@ router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,a
  }
  res.json({ok:true,data:{sent:result.rowCount,smsSent,smsFailed}});
 }));
-router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,asyncRoute(async(_req,_res)=>{
- throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts; a separate fee receipt is no longer required.'});
+router.get('/branch-admin/payouts/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Branch Admin access required'});
+ const result=await pool.query(`SELECT bank_name,account_name,sort_code_ciphertext,account_number_ciphertext
+  FROM platform_maintenance_account WHERE id=1`);
+ if(!result.rowCount){res.json({ok:true,data:null});return;}
+ const r=result.rows[0];res.json({ok:true,data:{bank_name:r.bank_name,account_holder_name:r.account_name,
+  sort_code:decryptSensitiveField(r.sort_code_ciphertext),account_number:decryptSensitiveField(r.account_number_ciphertext)}});
 }));
-router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(async(req,_res)=>{
+router.get('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
- throw new AppError({code:'PLATFORM_FEE_AUTO_WITHHELD',httpStatus:409,message:'Platform maintenance fees are automatically withheld from payouts and cannot be separately approved.'});
+ const result=await pool.query(`SELECT bank_name,account_name,sort_code_ciphertext,account_number_ciphertext FROM platform_maintenance_account WHERE id=1`);
+ if(!result.rowCount){res.json({ok:true,data:null});return;}
+ const r=result.rows[0];res.json({ok:true,data:{bank_name:r.bank_name,account_holder_name:r.account_name,
+  sort_code:decryptSensitiveField(r.sort_code_ciphertext),account_number:decryptSensitiveField(r.account_number_ciphertext)}});
+}));
+router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const input=z.object({accountHolderName:z.string().trim().min(2).max(160),bankName:z.string().trim().min(2).max(80),
+  sortCode:z.string().regex(/^\\d{6}$/),accountNumber:z.string().regex(/^\\d{8}$/)}).strict().parse(req.body);
+ const result=await pool.query(`INSERT INTO platform_maintenance_account(id,bank_name,account_name,sort_code_ciphertext,account_number_ciphertext,updated_by_user_id)
+  VALUES(1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET bank_name=EXCLUDED.bank_name,account_name=EXCLUDED.account_name,
+  sort_code_ciphertext=EXCLUDED.sort_code_ciphertext,account_number_ciphertext=EXCLUDED.account_number_ciphertext,
+  updated_by_user_id=EXCLUDED.updated_by_user_id,updated_at=NOW() RETURNING id`,
+  [input.bankName,input.accountHolderName,encryptSensitiveField(input.sortCode),encryptSensitiveField(input.accountNumber),req.auth!.userId]);
+ res.json({ok:true,data:{saved:Boolean(result.rowCount)}});
+}));
+router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can submit platform fee payment evidence'});
+ const id=z.string().uuid().parse(req.params.feeId),file=req.file;
+ if(!file)throw new AppError({code:'RECEIPT_FILE_REQUIRED',httpStatus:400,message:'Attach the platform fee transfer receipt'});
+ const sender=z.string().trim().min(2).max(200).parse(req.body.claimedSenderName);
+ const transferReference=z.string().trim().min(3).max(160).parse(req.body.claimedReference);
+ const found=await pool.query(`SELECT pi.id,pi.status,pi.platform_fee_pence,t.branch_id
+  FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id WHERE pi.id=$1 FOR UPDATE`,[id]);
+ const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout intent not found'});
+ const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);
+ if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot submit a fee payment for this branch'});
+ if(!['pending','approved'].includes(row.status))throw new AppError({code:'INVALID_PAYOUT_STATE',httpStatus:409,message:'Fee payment can only be submitted for a pending or approved payout'});
+ const amount=Number(req.body.claimedAmount);
+ if(!Number.isSafeInteger(amount)||amount!==Number(row.platform_fee_pence)||amount<=0)throw new AppError({code:'PLATFORM_FEE_AMOUNT_MISMATCH',httpStatus:400,message:'Transfer amount must exactly match the calculated platform maintenance fee'});
+ const existing=await pool.query("SELECT status FROM platform_maintenance_fee_payments WHERE payout_intent_id=$1",[id]);
+ if(existing.rowCount&&existing.rows[0].status==='approved')throw new AppError({code:'PLATFORM_FEE_ALREADY_APPROVED',httpStatus:409,message:'This platform fee payment is already approved'});
+ const key='receipts/platform-fees/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
+ await uploadObject(key,file.buffer,file.mimetype);
+ try{
+  const saved=await pool.query(`INSERT INTO platform_maintenance_fee_payments
+   (payout_intent_id,branch_id,amount_pence,transfer_reference,sender_name,storage_key,content_type,submitted_by_user_id,status,reviewed_by_user_id,reviewed_at,rejection_reason)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',NULL,NULL,NULL)
+   ON CONFLICT(payout_intent_id) DO UPDATE SET amount_pence=EXCLUDED.amount_pence,transfer_reference=EXCLUDED.transfer_reference,
+    sender_name=EXCLUDED.sender_name,storage_key=EXCLUDED.storage_key,content_type=EXCLUDED.content_type,
+    submitted_by_user_id=EXCLUDED.submitted_by_user_id,status='pending',reviewed_by_user_id=NULL,reviewed_at=NULL,
+    rejection_reason=NULL,updated_at=NOW()
+   RETURNING id,status,created_at`,
+   [id,row.branch_id,amount,transferReference,sender,key,file.mimetype,req.auth!.userId]);
+  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
+   VALUES($1,$2,'platform_fee_payment',$3,'platform_fee_payment_submitted','pending',$4::jsonb)`,
+   [row.branch_id,req.auth!.userId,saved.rows[0].id,JSON.stringify({payoutIntentId:id,amountPence:amount,transferReference})]);
+  const admins=await pool.query("SELECT user_id FROM users WHERE role='SUPER_ADMIN'");
+  for(const admin of admins.rows)await pool.query(`INSERT INTO notifications(user_id,channel,notification_type,payload,status,sent_at)
+   VALUES($1,'in_app','platform_fee.payment_submitted',$2::jsonb,'sent',NOW())`,
+   [admin.user_id,JSON.stringify({feePaymentId:saved.rows[0].id,payoutIntentId:id,amountPence:amount})]);
+  res.status(201).json({ok:true,data:saved.rows[0]});
+ }catch(error){await deleteObject(key).catch(()=>undefined);throw error;}
+}));
+router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);
+ const state=String(req.query.state||'PENDING').toUpperCase();
+ const result=await pool.query(`SELECT f.id AS fee_payment_id,f.payout_intent_id AS id,f.status AS fee_status,
+  f.amount_pence,f.transfer_reference,f.sender_name,f.created_at,f.reviewed_at,f.rejection_reason,
+  f.storage_key,pi.tenant_id,pi.collection_position,pi.platform_fee_bps,pi.net_payout_pence,
+  pi.status AS payout_status,t.branch_id,t.tenant_sequence,b.name AS branch_name,c.name AS configuration_name,u.full_name AS admin_name
+  FROM platform_maintenance_fee_payments f JOIN payout_intents pi ON pi.id=f.payout_intent_id
+  JOIN tenants t ON t.id=pi.tenant_id JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
+  LEFT JOIN LATERAL(SELECT ba.user_id FROM branch_admins ba WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) ba ON TRUE
+  LEFT JOIN users u ON u.id=ba.user_id
+  WHERE ($1='ALL' OR ($1='PENDING' AND f.status='pending') OR ($1='CONFIRMED' AND f.status='approved') OR ($1='REJECTED' AND f.status='rejected'))
+  ORDER BY f.created_at DESC LIMIT 500`,[state]);
+ const intents=await Promise.all(result.rows.map(async r=>({...r,branchName:r.branch_name,adminName:r.admin_name,tenantName:r.configuration_name,
+  cycle:r.collection_position,tenure:r.tenant_sequence,reference:r.payout_intent_id,feeReference:r.transfer_reference,
+  feeAmountPence:r.amount_pence,amountGbp:(Number(r.amount_pence)/100).toFixed(2),state:String(r.fee_status).toUpperCase(),
+  receiptUrl:await getPresignedDownloadUrl(r.storage_key,300)})));
+ res.json({ok:true,data:{intents,total:intents.length}});
+}));
+router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.feeId);
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const found=await client.query(`SELECT f.*,pi.tenant_id,pi.platform_fee_pence,pi.status AS payout_status
+   FROM platform_maintenance_fee_payments f JOIN payout_intents pi ON pi.id=f.payout_intent_id
+   WHERE f.payout_intent_id=$1 FOR UPDATE OF f,pi`,[id]);
+  const row=found.rows[0];if(!row)throw new AppError({code:'FEE_PAYMENT_NOT_FOUND',httpStatus:404,message:'No fee payment evidence found for this payout'});
+  if(row.status!=='pending')throw new AppError({code:'FEE_PAYMENT_ALREADY_REVIEWED',httpStatus:409,message:'This fee payment has already been reviewed'});
+  if(Number(row.amount_pence)!==Number(row.platform_fee_pence))throw new AppError({code:'PLATFORM_FEE_AMOUNT_MISMATCH',httpStatus:409,message:'Submitted payment does not match the configured fee'});
+  await client.query("UPDATE platform_maintenance_fee_payments SET status='approved',reviewed_by_user_id=$1,reviewed_at=NOW(),updated_at=NOW() WHERE id=$2",[req.auth!.userId,row.id]);
+  await client.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+   SELECT $1,$2,$3,'platform_fee_payment',$4,'platform_fee_payment_approved','pending','approved',$5::jsonb`,
+   [row.branch_id||null,row.tenant_id,req.auth!.userId,row.id,JSON.stringify({payoutIntentId:id,amountPence:row.amount_pence})]);
+  await client.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+   SELECT ba.user_id,$1,'in_app','platform_fee.payment_approved',$2::jsonb,'sent',NOW()
+   FROM tenants t JOIN branch_admins ba ON ba.branch_id=t.branch_id AND ba.status='active' WHERE t.id=$1`,
+   [row.tenant_id,JSON.stringify({payoutIntentId:id,feePaymentId:row.id})]);
+  await client.query('COMMIT');
+  res.json({ok:true,data:{id,status:'APPROVED',payoutIntentId:id}});
+ }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}));
+router.post('/super-admin/payouts/fees/:feeId/reject',requireAuth,asyncRoute(async(req,res)=>{
+ superAdminOnly(req);const id=z.string().uuid().parse(req.params.feeId),reason=z.string().trim().min(5).max(500).parse(req.body.reason);
+ const result=await pool.query(`UPDATE platform_maintenance_fee_payments SET status='rejected',reviewed_by_user_id=$1,reviewed_at=NOW(),rejection_reason=$2,updated_at=NOW()
+  WHERE payout_intent_id=$3 AND status='pending' RETURNING id,branch_id,payout_intent_id,amount_pence`,[req.auth!.userId,reason,id]);
+ if(!result.rowCount)throw new AppError({code:'FEE_PAYMENT_NOT_PENDING',httpStatus:409,message:'No pending fee payment was found for review'});
+ const row=result.rows[0];
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,'platform_fee_payment',$3,'platform_fee_payment_rejected','pending','rejected',$4::jsonb)`,
+  [row.branch_id,req.auth!.userId,row.id,JSON.stringify({reason,payoutIntentId:id})]);
+ res.json({ok:true,data:{id,status:'REJECTED'}});
 }));
 
 
@@ -980,23 +1070,9 @@ router.get('/branch-admin/tenants/:tenantId/members',requireAuth,asyncRoute(asyn
 }));
 
 
-router.patch('/super-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,res)=>{
- superAdminOnly(req);const id=z.string().uuid().parse(req.params.id);
- const reason=z.string().trim().min(5).max(500).parse(req.body.reason);
- const row=await pool.query(`SELECT kr.status,kr.tenant_member_id,kr.user_id,t.branch_id,t.id AS tenant_id
-  FROM kyc_records kr LEFT JOIN tenant_members tm ON tm.id=kr.tenant_member_id
-  LEFT JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
- if(!row.rowCount)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
- if(row.rows[0].status!=='under_review')throw new AppError({code:'BRANCH_REVIEW_REQUIRED',httpStatus:409,message:'Branch Admin review must be completed first'});
- await pool.query("UPDATE kyc_records SET status='rejected',reviewed_at=NOW(),reviewed_by_user_id=$1 WHERE id=$2",[req.auth!.userId,id]);
- if(row.rows[0].tenant_member_id){
-  await pool.query("UPDATE tenant_members SET onboarding_status='rejected',verification_status='rejected',verified_at=NULL WHERE id=$1",[row.rows[0].tenant_member_id]);
-  await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at) VALUES($1,$2,'in_app','kyc.rejected',$3::jsonb,'sent',NOW())`,[row.rows[0].user_id,row.rows[0].tenant_id,JSON.stringify({kycId:id,status:'rejected',reason})]);
- }
- await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
-  VALUES($1,$2,$3,'kyc_record',$4,'kyc_super_admin_rejected','under_review','rejected',$5::jsonb)`,
-  [row.rows[0].branch_id,row.rows[0].tenant_id,req.auth!.userId,id,JSON.stringify({reason})]);
- res.json({ok:true,data:{id,status:'REJECTED'}});
+router.patch('/super-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,_res)=>{
+ superAdminOnly(req);
+ throw new AppError({code:'SAVER_KYC_BRANCH_ADMIN_ONLY',httpStatus:403,message:'Saver KYC is reviewed and rejected only by the Branch Admin. Super Admin authority is limited to Branch Admin KYC.'});
 }));
 
 export { router as legacyDashboardRoutes };
