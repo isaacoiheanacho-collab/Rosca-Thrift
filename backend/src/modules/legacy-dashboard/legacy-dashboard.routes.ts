@@ -69,6 +69,8 @@ router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
       COALESCE(SUM(c.amount_pence) FILTER(WHERE c.status IN('received','reconciled') AND date_trunc('month',c.created_at)=date_trunc('month',NOW())),0)::numeric / 100 AS this_month
       FROM contributions c JOIN tenants t ON t.id=c.tenant_id WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.configuration_id=$2)`, [branchId, configurationId]),
     pool.query(`SELECT COUNT(*) FILTER(WHERE pi.status IN('pending','approved'))::int AS pending,
+      (SELECT COUNT(*)::int FROM platform_maintenance_fee_payments f JOIN payout_intents fp ON fp.id=f.payout_intent_id
+        JOIN tenants ft ON ft.id=fp.tenant_id WHERE ft.branch_id=$1 AND ($2::uuid IS NULL OR ft.configuration_id=$2) AND f.status='pending') AS pending_fees,
       COALESCE(SUM(pi.net_payout_pence) FILTER(WHERE pi.status='paid' AND date_trunc('month',p.paid_at)=date_trunc('month',NOW())),0)::numeric / 100 AS this_month
       FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id LEFT JOIN payouts p ON p.payout_intent_id=pi.id
       WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.configuration_id=$2)`, [branchId, configurationId]),
@@ -84,7 +86,7 @@ router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
     tenants: tenants.rows[0],
     members: { total: members.rows[0].total, kycPending: kyc.rows[0].pending },
     contributions: { pendingConfirmation: contributions.rows[0].pending, thisMonthGbp: Number(contributions.rows[0].this_month || 0).toFixed(2) },
-    payouts: { pendingFees: 0, pendingConfirmation: payouts.rows[0].pending, thisMonthGbp: Number(payouts.rows[0].this_month || 0).toFixed(2) },
+    payouts: { pendingFees: payouts.rows[0].pending_fees, pendingConfirmation: payouts.rows[0].pending, thisMonthGbp: Number(payouts.rows[0].this_month || 0).toFixed(2) },
     contributionsByTenant: contributionsByTenant.rows.map(r=>({tenantId:r.tenant_id,tenantName:r.tenant_name,count:r.count,totalPence:r.total_pence})),
   }});
 }));
@@ -374,9 +376,9 @@ router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res
  superAdminOnly(req);
  const months=z.coerce.number().int().min(1).max(36).default(12).parse(req.query.months);
  const result=await pool.query(`SELECT to_char(m.month_start,'YYYY-MM') AS month,
-   COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_paid_pence
+   COALESCE(SUM(f.amount_pence) FILTER(WHERE f.status='approved'),0)::text AS fees_paid_pence
   FROM generate_series(date_trunc('month',NOW())-make_interval(months=>$1::int-1),date_trunc('month',NOW()),interval '1 month') m(month_start)
-  LEFT JOIN payout_intents pi ON date_trunc('month',pi.created_at)=m.month_start
+  LEFT JOIN platform_maintenance_fee_payments f ON date_trunc('month',f.reviewed_at)=m.month_start AND f.status='approved'
   GROUP BY m.month_start ORDER BY m.month_start`,[months]);
  res.json({ok:true,data:result.rows.map(r=>({month:r.month,feesPaidPence:r.fees_paid_pence,feesGbp:(Number(r.fees_paid_pence)/100).toFixed(2)}))});
 }));
@@ -386,7 +388,8 @@ router.get('/super-admin/stats/fees-by-branch',requireAuth,asyncRoute(async(req,
   COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_paid_pence
   FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id
   LEFT JOIN payout_intents pi ON pi.tenant_id=t.id
-  GROUP BY b.id,b.name ORDER BY SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid') DESC NULLS LAST,b.name`);
+  LEFT JOIN platform_maintenance_fee_payments f ON f.payout_intent_id=pi.id AND f.status='approved'
+  GROUP BY b.id,b.name ORDER BY SUM(f.amount_pence) DESC NULLS LAST,b.name`);
  res.json({ok:true,data:result.rows.map(r=>({branchId:r.branch_id,branchName:r.branch_name,feesPaidPence:r.fees_paid_pence}))});
 }));
 router.get('/super-admin/branches/:branchId',requireAuth,asyncRoute(async(req,res)=>{
@@ -432,10 +435,11 @@ router.get('/super-admin/stats',requireAuth,asyncRoute(async(req,res)=>{
   pool.query(`SELECT COUNT(DISTINCT user_id)::int AS total FROM tenant_members WHERE registration_status='registered'`),
   pool.query(`SELECT COALESCE(SUM(amount_pence) FILTER(WHERE status IN('received','reconciled')),0)::numeric/100 AS this_month_gbp
    FROM contributions WHERE created_at>=date_trunc('month',NOW())`),
-  pool.query(`SELECT COUNT(*) FILTER(WHERE status IN('pending','approved'))::int AS pending_fees,
-   COALESCE(SUM(net_payout_pence) FILTER(WHERE status='paid' AND created_at>=date_trunc('month',NOW())),0)::numeric/100 AS this_month_gbp,
-   COALESCE(SUM(platform_fee_pence) FILTER(WHERE status='paid'),0)::numeric/100 AS total_fees_gbp FROM payout_intents`),
-  pool.query("SELECT COUNT(*)::int AS pending FROM kyc_records WHERE status IN('submitted','under_review')")
+  pool.query(`SELECT
+   (SELECT COUNT(*)::int FROM platform_maintenance_fee_payments WHERE status='pending') AS pending_fees,
+   COALESCE((SELECT SUM(net_payout_pence) FROM payout_intents WHERE status='paid' AND created_at>=date_trunc('month',NOW())),0)::numeric/100 AS this_month_gbp,
+   COALESCE((SELECT SUM(amount_pence) FROM platform_maintenance_fee_payments WHERE status='approved'),0)::numeric/100 AS total_fees_gbp`),
+  pool.query("SELECT COUNT(*)::int AS pending FROM kyc_records WHERE branch_id IS NOT NULL AND tenant_member_id IS NULL AND status IN('submitted','under_review')")
  ]);
  res.json({ok:true,data:{branches:{...branches.rows[0],pendingKyc:kyc.rows[0].pending},tenants:tenants.rows[0],members:members.rows[0],
   contributions:{thisMonthGbp:Number(contributions.rows[0].this_month_gbp||0).toFixed(2)},
