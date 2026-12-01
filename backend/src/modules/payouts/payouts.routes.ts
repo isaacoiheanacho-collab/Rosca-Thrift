@@ -190,14 +190,6 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
          VALUES ($1, $2, 'payout_paid', $3, 'payout_intent', $4, $5, 'recorded')`,
         [intent.branch_id, intent.tenant_id, (-BigInt(intent.net_payout_pence)).toString(), intent.id, input.paymentReference],
       );
-      if (BigInt(intent.platform_fee_pence) > 0n) {
-        await tx.query(
-          `INSERT INTO ledger_transactions
-            (branch_id, tenant_id, transaction_type, amount_pence, reference_type, reference_id, external_reference, status)
-           VALUES ($1, $2, 'platform_fee_withheld', $3, 'payout_intent', $4, $5, 'recorded')`,
-          [intent.branch_id, intent.tenant_id, (-BigInt(intent.platform_fee_pence)).toString(), intent.id, input.paymentReference],
-        );
-      }
       await tx.query(
         `INSERT INTO notifications (user_id, tenant_id, channel, notification_type, payload, status, sent_at)
          SELECT user_id, $1, 'in_app', 'payout.paid', $2::jsonb, 'sent', NOW()
