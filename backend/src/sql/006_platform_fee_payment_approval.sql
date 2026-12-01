@@ -92,8 +92,12 @@ END;
 $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS payout_requires_approved_platform_fee ON payouts;
+DROP TRIGGER IF EXISTS payout_insert_requires_approved_platform_fee ON payouts;
+CREATE TRIGGER payout_insert_requires_approved_platform_fee
+BEFORE INSERT ON payouts
+FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_payout();
 CREATE TRIGGER payout_requires_approved_platform_fee
-BEFORE INSERT OR UPDATE OF status ON payouts
+BEFORE UPDATE OF status ON payouts
 FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_payout();
 
 -- Protect payout_intents too, so no alternative API can bypass the fee and
