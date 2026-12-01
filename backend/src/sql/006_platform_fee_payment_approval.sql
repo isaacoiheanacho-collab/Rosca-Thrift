@@ -45,7 +45,6 @@ BEGIN
   IF NEW.payout_intent_id IS DISTINCT FROM OLD.payout_intent_id
      OR NEW.branch_id IS DISTINCT FROM OLD.branch_id
      OR NEW.amount_pence IS DISTINCT FROM OLD.amount_pence
-     OR NEW.storage_key IS DISTINCT FROM OLD.storage_key
      OR NEW.submitted_by_user_id IS DISTINCT FROM OLD.submitted_by_user_id THEN
     RAISE EXCEPTION 'Submitted platform fee payment terms are immutable';
   END IF;
