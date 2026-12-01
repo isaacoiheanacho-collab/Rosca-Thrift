@@ -729,8 +729,14 @@ router.post('/branch-admin/payouts/:intentId/receipt',requireAuth,legacyReceiptU
  const found=await pool.query(`SELECT pi.id,pi.status,pi.net_payout_pence,t.branch_id,p.id AS payout_id
   FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id LEFT JOIN payouts p ON p.payout_intent_id=pi.id WHERE pi.id=$1`,[intentId]);
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
- if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot upload a payout receipt for this branch'});}
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can upload saver payout receipts'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);
+ if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot upload a payout receipt for this branch'});
  if(row.status!=='approved'||!row.payout_id)throw new AppError({code:'PAYOUT_NOT_APPROVED',httpStatus:409,message:'Approve the payout before uploading its payment receipt'});
+ const fee=await pool.query("SELECT status FROM platform_maintenance_fee_payments WHERE payout_intent_id=$1",[intentId]);
+ const feeAmount=await pool.query("SELECT platform_fee_pence FROM payout_intents WHERE id=$1",[intentId]);
+ if(BigInt(feeAmount.rows[0]?.platform_fee_pence||0)>0n&&(!fee.rowCount||fee.rows[0].status!=='approved'))
+  throw new AppError({code:'PLATFORM_FEE_NOT_APPROVED',httpStatus:409,message:'Super Admin must approve the platform maintenance-fee payment before the saver can be paid'});
  const claimed=Number(req.body.claimedAmount);if(!Number.isSafeInteger(claimed)||claimed!==Number(row.net_payout_pence))throw new AppError({code:'PAYOUT_AMOUNT_MISMATCH',httpStatus:400,message:'Receipt amount must match the calculated net payout'});
  const key='receipts/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
  await uploadObject(key,file.buffer,file.mimetype);
