@@ -717,7 +717,9 @@ router.get('/branch-admin/payouts/saver-details/:userId',requireAuth,asyncRoute(
  const userId=z.string().uuid().parse(req.params.userId);
  const access=await pool.query(`SELECT t.branch_id FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id WHERE tm.user_id=$1 ORDER BY tm.joined_at DESC LIMIT 1`,[userId]);
  if(!access.rowCount)throw new AppError({code:'SAVER_NOT_FOUND',httpStatus:404,message:'Saver not found'});
- if(req.auth!.role!=='SUPER_ADMIN'){const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[access.rows[0].branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot access this saver'});}
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can access saver payout bank details'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[access.rows[0].branch_id,req.auth!.userId]);
+ if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot access this saver'});
  const result=await pool.query(`SELECT legal_name,account_name,bank_name,sort_code_ciphertext,account_number_ciphertext
   FROM kyc_records WHERE user_id=$1 AND tenant_member_id IS NOT NULL AND status='approved'
   ORDER BY reviewed_at DESC NULLS LAST,created_at DESC LIMIT 1`,[userId]);
@@ -944,6 +946,7 @@ router.post('/branch-admin/contributions/tenants/:tenantId/remind',requireAuth,a
 }));
 router.get('/branch-admin/payouts/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
  if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Branch Admin access required'});
+ await branchForUser(req);
  const result=await pool.query(`SELECT bank_name,account_name,sort_code_ciphertext,account_number_ciphertext
   FROM platform_maintenance_account WHERE id=1`);
  if(!result.rowCount){res.json({ok:true,data:null});return;}
@@ -982,7 +985,7 @@ router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,legacyReceip
  if(!['pending','approved'].includes(row.status))throw new AppError({code:'INVALID_PAYOUT_STATE',httpStatus:409,message:'Fee payment can only be submitted for a pending or approved payout'});
  const amount=Number(req.body.claimedAmount);
  if(!Number.isSafeInteger(amount)||amount!==Number(row.platform_fee_pence)||amount<=0)throw new AppError({code:'PLATFORM_FEE_AMOUNT_MISMATCH',httpStatus:400,message:'Transfer amount must exactly match the calculated platform maintenance fee'});
- const existing=await pool.query("SELECT status FROM platform_maintenance_fee_payments WHERE payout_intent_id=$1",[id]);
+ const existing=await pool.query("SELECT status,storage_key FROM platform_maintenance_fee_payments WHERE payout_intent_id=$1",[id]);
  if(existing.rowCount&&existing.rows[0].status==='approved')throw new AppError({code:'PLATFORM_FEE_ALREADY_APPROVED',httpStatus:409,message:'This platform fee payment is already approved'});
  const key='receipts/platform-fees/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
  await uploadObject(key,file.buffer,file.mimetype);
@@ -996,6 +999,7 @@ router.post('/branch-admin/payouts/fees/:feeId/receipt',requireAuth,legacyReceip
     rejection_reason=NULL,updated_at=NOW()
    RETURNING id,status,created_at`,
    [id,row.branch_id,amount,transferReference,sender,key,file.mimetype,req.auth!.userId]);
+  if(existing.rowCount&&existing.rows[0].storage_key!==key)await deleteObject(existing.rows[0].storage_key).catch(()=>undefined);
   await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,new_state,metadata)
    VALUES($1,$2,'platform_fee_payment',$3,'platform_fee_payment_submitted','pending',$4::jsonb)`,
    [row.branch_id,req.auth!.userId,saved.rows[0].id,JSON.stringify({payoutIntentId:id,amountPence:amount,transferReference})]);
