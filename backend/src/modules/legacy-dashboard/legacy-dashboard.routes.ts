@@ -385,7 +385,7 @@ router.get('/super-admin/stats/fee-revenue',requireAuth,asyncRoute(async(req,res
 router.get('/super-admin/stats/fees-by-branch',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
  const result=await pool.query(`SELECT b.id AS branch_id,b.name AS branch_name,
-  COALESCE(SUM(pi.platform_fee_pence) FILTER(WHERE pi.status='paid'),0)::text AS fees_paid_pence
+  COALESCE(SUM(f.amount_pence) FILTER(WHERE f.status='approved'),0)::text AS fees_paid_pence
   FROM branches b LEFT JOIN tenants t ON t.branch_id=b.id
   LEFT JOIN payout_intents pi ON pi.tenant_id=t.id
   LEFT JOIN platform_maintenance_fee_payments f ON f.payout_intent_id=pi.id AND f.status='approved'
