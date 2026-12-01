@@ -19,7 +19,9 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
   (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
 
 async function assertBranchAccess(tx: import('pg').PoolClient, branchId: string, userId: string, role: string) {
-  if (role === 'SUPER_ADMIN') return;
+  if (role !== 'BRANCH_ADMIN') {
+    throw new AppError({ code: 'BRANCH_ADMIN_REQUIRED', httpStatus: 403, message: 'Only the Branch Admin can manage community payouts' });
+  }
   const access = await tx.query(
     "SELECT 1 FROM branch_admins WHERE branch_id = $1 AND user_id = $2 AND status = 'active'",
     [branchId, userId],
