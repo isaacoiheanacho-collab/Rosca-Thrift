@@ -547,7 +547,8 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
   FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
   JOIN contribution_periods cp ON cp.id=c.period_id JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=$1`,[id]);
  const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
- if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can confirm saver contributions'});\n const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm contributions for this community'});
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can confirm saver contributions'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot confirm contributions for this community'});
  if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
  const amount=z.coerce.number().int().positive().parse(req.body.amount);
  if(amount!==Number(c.amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:409,message:'Confirmed amount does not match the configured contribution'});
@@ -579,7 +580,8 @@ router.post('/branch-admin/contributions/:contributionId/reject',requireAuth,asy
  const id=z.string().uuid().parse(req.params.contributionId),reason=z.string().trim().min(5).max(500).parse(req.body.reason);
  const found=await pool.query("SELECT c.id,c.status,t.branch_id FROM contributions c JOIN tenants t ON t.id=c.tenant_id WHERE c.id=$1",[id]);
  const c=found.rows[0];if(!c)throw new AppError({code:'CONTRIBUTION_NOT_FOUND',httpStatus:404,message:'Contribution not found'});
- if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can reject saver contributions'});\n const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot reject contributions for this community'});
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can reject saver contributions'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[c.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot reject contributions for this community'});
  if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
  await pool.query("UPDATE contributions SET status='failed' WHERE id=$1",[id]);
  await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
@@ -785,7 +787,8 @@ router.post('/branch-admin/payouts/:intentId/fail',requireAuth,asyncRoute(async(
  const id=z.string().uuid().parse(req.params.intentId),reason=z.string().trim().min(5).max(500).parse(req.body.reason);
  const found=await pool.query("SELECT pi.status,t.branch_id,pi.tenant_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id WHERE pi.id=$1",[id]);
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
- if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can manage saver payouts'});\n const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot fail this payout'});
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can manage saver payouts'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot fail this payout'});
  if(!['pending','approved'].includes(row.status))throw new AppError({code:'INVALID_PAYOUT_TRANSITION',httpStatus:409,message:'Payout cannot be marked failed from its current state'});
  await pool.query("UPDATE payout_intents SET status='failed' WHERE id=$1",[id]);
  await pool.query("UPDATE payouts SET status='failed',failure_reason=$1 WHERE payout_intent_id=$2",[reason,id]);
@@ -798,7 +801,8 @@ router.post('/branch-admin/payouts/:intentId/retry',requireAuth,asyncRoute(async
  const id=z.string().uuid().parse(req.params.intentId);
  const found=await pool.query("SELECT pi.status,t.branch_id,pi.tenant_id FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id WHERE pi.id=$1",[id]);
  const row=found.rows[0];if(!row)throw new AppError({code:'PAYOUT_INTENT_NOT_FOUND',httpStatus:404,message:'Payout not found'});
- if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can manage saver payouts'});\n const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot retry this payout'});
+ if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can manage saver payouts'});
+ const a=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);if(!a.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot retry this payout'});
  if(row.status!=='failed')throw new AppError({code:'INVALID_PAYOUT_TRANSITION',httpStatus:409,message:'Only failed payouts can be retried'});
  const payout=await pool.query("SELECT id FROM payouts WHERE payout_intent_id=$1",[id]);
  if(payout.rowCount){
