@@ -960,7 +960,7 @@ router.get('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,r
 router.put('/super-admin/maintenance-account',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
  const input=z.object({accountHolderName:z.string().trim().min(2).max(160),bankName:z.string().trim().min(2).max(80),
-  sortCode:z.string().regex(/^\\d{6}$/),accountNumber:z.string().regex(/^\\d{8}$/)}).strict().parse(req.body);
+  sortCode:z.string().regex(/^\d{6}$/),accountNumber:z.string().regex(/^\d{8}$/)}).strict().parse(req.body);
  const result=await pool.query(`INSERT INTO platform_maintenance_account(id,bank_name,account_name,sort_code_ciphertext,account_number_ciphertext,updated_by_user_id)
   VALUES(1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET bank_name=EXCLUDED.bank_name,account_name=EXCLUDED.account_name,
   sort_code_ciphertext=EXCLUDED.sort_code_ciphertext,account_number_ciphertext=EXCLUDED.account_number_ciphertext,
