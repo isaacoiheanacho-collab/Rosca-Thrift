@@ -57,3 +57,34 @@ DROP TRIGGER IF EXISTS platform_fee_payment_terms_immutable ON platform_maintena
 CREATE TRIGGER platform_fee_payment_terms_immutable
 BEFORE UPDATE ON platform_maintenance_fee_payments
 FOR EACH ROW EXECUTE FUNCTION protect_platform_fee_payment_terms();
+
+-- Database-level guard: no code path may mark a saver payout paid before the
+-- matching platform maintenance-fee transfer has been approved by Super Admin.
+CREATE OR REPLACE FUNCTION require_approved_platform_fee_before_payout()
+RETURNS TRIGGER AS $$
+DECLARE
+  fee_amount BIGINT;
+  fee_status TEXT;
+BEGIN
+  IF NEW.status = 'paid' AND OLD.status IS DISTINCT FROM 'paid' THEN
+    SELECT platform_fee_pence INTO fee_amount
+      FROM payout_intents WHERE id = NEW.id;
+    -- payouts rows are linked through payout_intent_id, not the payout row id.
+    SELECT pi.platform_fee_pence, f.status
+      INTO fee_amount, fee_status
+      FROM payout_intents pi
+      LEFT JOIN platform_maintenance_fee_payments f ON f.payout_intent_id = pi.id
+      WHERE pi.id = NEW.payout_intent_id;
+    IF COALESCE(fee_amount, 0) > 0 AND fee_status IS DISTINCT FROM 'approved' THEN
+      RAISE EXCEPTION 'Platform maintenance fee payment must be approved before saver payout'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS payout_requires_approved_platform_fee ON payouts;
+CREATE TRIGGER payout_requires_approved_platform_fee
+BEFORE UPDATE OF status ON payouts
+FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_payout();
