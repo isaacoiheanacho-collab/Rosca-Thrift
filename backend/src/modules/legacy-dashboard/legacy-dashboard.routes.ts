@@ -91,6 +91,58 @@ router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
   }});
 }));
 
+router.post('/branch-admin/tenants/:tenantId/activate', requireAuth, asyncRoute(async (req,res) => {
+  if(req.auth!.role!=='BRANCH_ADMIN')throw new AppError({code:'BRANCH_ADMIN_REQUIRED',httpStatus:403,message:'Only the Branch Admin can activate a circle'});
+  const tenantId=z.string().uuid().parse(req.params.tenantId);
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const tenantResult=await client.query(`SELECT id,branch_id,capacity,configuration_id,status FROM tenants WHERE id=$1::uuid FOR UPDATE`,[tenantId]);
+    const tenant=tenantResult.rows[0];
+    if(!tenant)throw new AppError({code:'TENANT_NOT_FOUND',httpStatus:404,message:'Circle not found'});
+    const admin=await client.query("SELECT 1 FROM branch_admins WHERE branch_id=$1::uuid AND user_id=$2::uuid AND status='active'",[tenant.branch_id,req.auth!.userId]);
+    if(!admin.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot activate a circle in this branch'});
+    if(tenant.status==='active'){
+      const periods=await client.query("SELECT COUNT(*)::int AS count FROM contribution_periods WHERE tenant_id=$1::uuid",[tenantId]);
+      await client.query('COMMIT');
+      res.json({ok:true,data:{tenantId,status:'ACTIVE',activated:false,periodsCreated:periods.rows[0].count,alreadyActive:true}});
+      return;
+    }
+    if(tenant.status!=='awaiting_verification')throw new AppError({code:'TENANT_NOT_READY',httpStatus:409,message:'Only a full circle awaiting verification can be activated'});
+    const counts=await client.query(`SELECT COUNT(*) FILTER(WHERE tm.registration_status='registered')::int AS occupied,
+      COUNT(*) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved'
+       AND tm.verification_status='approved' AND u.phone_verified_at IS NOT NULL)::int AS eligible
+      FROM tenant_members tm JOIN users u ON u.id=tm.user_id WHERE tm.tenant_id=$1::uuid`,[tenantId]);
+    if(Number(counts.rows[0].occupied)!==Number(tenant.capacity))throw new AppError({code:'CIRCLE_NOT_FULL',httpStatus:409,message:'The circle must reach its configured capacity before activation'});
+    if(Number(counts.rows[0].eligible)!==Number(tenant.capacity))throw new AppError({code:'MEMBER_VERIFICATION_INCOMPLETE',httpStatus:409,message:'Every saver must have approved KYC and a verified phone number before activation'});
+    const config=await client.query("SELECT frequency,duration_periods FROM circle_configurations WHERE id=$1::uuid",[tenant.configuration_id]);
+    if(!config.rowCount)throw new AppError({code:'CONFIGURATION_NOT_FOUND',httpStatus:500,message:'Circle configuration could not be loaded'});
+    const frequency=config.rows[0].frequency,duration=Number(config.rows[0].duration_periods);
+    await client.query(`UPDATE tenants SET status='active',activated_at=NOW(),schedule_start_at=NOW(),
+      schedule_end_at=NOW()+CASE WHEN $2='weekly' THEN make_interval(weeks=>$3) ELSE make_interval(months=>$3) END
+      WHERE id=$1::uuid AND status='awaiting_verification'`,[tenantId,frequency,duration]);
+    await client.query(`INSERT INTO contribution_periods(tenant_id,period_number,period_start_at,due_at,period_end_at)
+      SELECT $1::uuid,n,
+       activation_time+CASE WHEN $2='weekly' THEN make_interval(weeks=>n-1) ELSE make_interval(months=>n-1) END,
+       activation_time+CASE WHEN $2='weekly' THEN make_interval(weeks=>n) ELSE make_interval(months=>n) END,
+       activation_time+CASE WHEN $2='weekly' THEN make_interval(weeks=>n) ELSE make_interval(months=>n) END
+      FROM generate_series(1,$3::integer) AS periods(n)
+      CROSS JOIN (SELECT activated_at AS activation_time FROM tenants WHERE id=$1::uuid) activation
+      ON CONFLICT(tenant_id,period_number) DO NOTHING`,[tenantId,frequency,duration]);
+    await client.query("UPDATE contribution_periods SET status='open' WHERE tenant_id=$1::uuid AND period_number=1 AND status='scheduled'",[tenantId]);
+    await client.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+      VALUES($1::uuid,$2::uuid,$3::uuid,'tenant',$2::uuid,'tenant_activated','awaiting_verification','active',$4::jsonb)`,
+      [tenant.branch_id,tenantId,req.auth!.userId,JSON.stringify({capacity:tenant.capacity,durationPeriods:duration,frequency,trigger:'branch_admin_activation_reconciliation'})]);
+    await client.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
+      SELECT user_id,$1::uuid,'in_app','tenant.activated',$2::jsonb,'sent',NOW()
+      FROM tenant_members WHERE tenant_id=$1::uuid AND registration_status='registered'`,
+      [tenantId,JSON.stringify({capacity:tenant.capacity,durationPeriods:duration,frequency})]);
+    await client.query('COMMIT');
+    res.json({ok:true,data:{tenantId,status:'ACTIVE',activated:true,periodsCreated:duration,frequency}});
+  }catch(error){await client.query('ROLLBACK');throw error;}
+  finally{client.release();}
+}));
+
 router.get('/branch-admin/tenants/summary', requireAuth, asyncRoute(async (req, res) => {
   const branchId = await branchForUser(req);
   const result = await pool.query(`SELECT t.id,t.configuration_id,t.tenant_sequence,t.capacity,t.status,t.created_at,
