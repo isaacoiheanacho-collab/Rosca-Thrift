@@ -74,7 +74,7 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
     );
     const contribution = found.rows[0];
     if (!contribution) throw new AppError({ code: 'CONTRIBUTION_NOT_FOUND', httpStatus: 404, message: 'Contribution not found' });
-    if (req.auth!.role !== 'SUPER_ADMIN') {
+    if (req.auth!.role !== 'BRANCH_ADMIN') {\n      throw new AppError({ code: 'BRANCH_ADMIN_REQUIRED', httpStatus: 403, message: 'Only the Branch Admin can confirm saver contributions' });
       const access = await tx.query(
         "SELECT 1 FROM branch_admins WHERE branch_id = $1 AND user_id = $2 AND status = 'active'",
         [contribution.branch_id, req.auth!.userId],
