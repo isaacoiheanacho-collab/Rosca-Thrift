@@ -305,7 +305,7 @@ async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|
  if(!['submitted','under_review'].includes(row.status))throw new AppError({code:'KYC_ALREADY_REVIEWED',httpStatus:409,message:'This KYC submission has already been decided'});
  const next=decision==='rejected'?'rejected':'under_review';
  await pool.query(`UPDATE kyc_records SET status=$1,reviewed_at=CASE WHEN $1='rejected' THEN NOW() ELSE NULL END,
-  reviewed_by_user_id=CASE WHEN $1='rejected' THEN $2 ELSE NULL END WHERE id=$3`,[next,req.auth!.userId,id]);
+  reviewed_by_user_id=CASE WHEN $1='rejected' THEN $2::uuid ELSE NULL::uuid END WHERE id=$3::uuid`,[next,req.auth!.userId,id]);
  if(decision==='rejected')await pool.query("UPDATE tenant_members SET onboarding_status='rejected' WHERE id=$1",[row.tenant_member_id]);
  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
   VALUES($1,$2,$3,'kyc_record',$4,'kyc_branch_reviewed',$5,$6,$7::jsonb)`,
@@ -322,7 +322,7 @@ router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res
   FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
  if(!row.rowCount)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
  if(row.rows[0].status!=='under_review')throw new AppError({code:'BRANCH_REVIEW_REQUIRED',httpStatus:409,message:'Branch Admin review must be completed first'});
- await pool.query("UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1 WHERE id=$2",[req.auth!.userId,id]);
+ await pool.query("UPDATE kyc_records SET status='approved',reviewed_at=NOW(),reviewed_by_user_id=$1::uuid WHERE id=$2::uuid",[req.auth!.userId,id]);
  await pool.query("UPDATE tenant_members SET onboarding_status='approved',verification_status='approved',verified_at=NOW() WHERE id=$1",[row.rows[0].tenant_member_id]);
  await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at) VALUES($1,$2,'in_app','kyc.approved',$3::jsonb,'sent',NOW())`,[row.rows[0].user_id,row.rows[0].tenant_id,JSON.stringify({kycId:id,status:'approved'})]);
  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state)
