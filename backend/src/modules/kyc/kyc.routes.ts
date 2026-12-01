@@ -116,13 +116,14 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
 
 router.get('/branch/:branchId/pending', requireAuth, asyncRoute(async (req, res) => {
   const branchId = z.string().uuid().parse(req.params.branchId);
-  if (req.auth!.role !== 'SUPER_ADMIN') {
-    const access = await pool.query(
-      "SELECT 1 FROM branch_admins WHERE branch_id = $1 AND user_id = $2 AND status = 'active'",
-      [branchId, req.auth!.userId],
-    );
-    if (!access.rowCount) throw new AppError({ code: 'BRANCH_FORBIDDEN', httpStatus: 403, message: 'You cannot review KYC for this branch' });
+  if (req.auth!.role !== 'BRANCH_ADMIN') {
+    throw new AppError({ code: 'BRANCH_ADMIN_REQUIRED', httpStatus: 403, message: 'Only the Branch Admin can review saver KYC for this community' });
   }
+  const access = await pool.query(
+    "SELECT 1 FROM branch_admins WHERE branch_id = $1 AND user_id = $2 AND status = 'active'",
+    [branchId, req.auth!.userId],
+  );
+  if (!access.rowCount) throw new AppError({ code: 'BRANCH_FORBIDDEN', httpStatus: 403, message: 'You cannot review KYC for this branch' });
   const result = await pool.query(
     `SELECT kr.id, kr.user_id, kr.tenant_member_id, kr.status, kr.provider,
             kr.provider_reference, kr.submitted_at, u.full_name, u.phone_e164,
