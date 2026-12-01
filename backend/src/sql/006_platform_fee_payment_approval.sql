@@ -65,18 +65,25 @@ RETURNS TRIGGER AS $$
 DECLARE
   fee_amount BIGINT;
   fee_status TEXT;
+  payout_row_id UUID;
 BEGIN
-  IF NEW.status = 'paid' AND OLD.status IS DISTINCT FROM 'paid' THEN
-    SELECT platform_fee_pence INTO fee_amount
-      FROM payout_intents WHERE id = NEW.id;
-    -- payouts rows are linked through payout_intent_id, not the payout row id.
-    SELECT pi.platform_fee_pence, f.status
-      INTO fee_amount, fee_status
+  IF NEW.status = 'paid' AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'paid') THEN
+    SELECT pi.platform_fee_pence, f.status, p.id
+      INTO fee_amount, fee_status, payout_row_id
       FROM payout_intents pi
       LEFT JOIN platform_maintenance_fee_payments f ON f.payout_intent_id = pi.id
+      LEFT JOIN payouts p ON p.payout_intent_id = pi.id
       WHERE pi.id = NEW.payout_intent_id;
     IF COALESCE(fee_amount, 0) > 0 AND fee_status IS DISTINCT FROM 'approved' THEN
       RAISE EXCEPTION 'Platform maintenance fee payment must be approved before saver payout'
+        USING ERRCODE = '23514';
+    END IF;
+    IF payout_row_id IS NULL THEN
+      RAISE EXCEPTION 'A payout record must exist before it can be marked paid'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM receipts WHERE payout_id = payout_row_id) THEN
+      RAISE EXCEPTION 'A saver payout receipt must exist before payout is marked paid'
         USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -86,5 +93,37 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS payout_requires_approved_platform_fee ON payouts;
 CREATE TRIGGER payout_requires_approved_platform_fee
-BEFORE UPDATE OF status ON payouts
+BEFORE INSERT OR UPDATE OF status ON payouts
 FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_payout();
+
+-- Protect payout_intents too, so no alternative API can bypass the fee and
+-- saver-receipt gate by changing the intent status directly.
+CREATE OR REPLACE FUNCTION require_approved_platform_fee_before_intent_paid()
+RETURNS TRIGGER AS $$
+DECLARE
+  fee_status TEXT;
+  payout_row_id UUID;
+BEGIN
+  IF NEW.status = 'paid' AND OLD.status IS DISTINCT FROM 'paid' THEN
+    SELECT f.status, p.id INTO fee_status, payout_row_id
+      FROM payout_intents pi
+      LEFT JOIN platform_maintenance_fee_payments f ON f.payout_intent_id = pi.id
+      LEFT JOIN payouts p ON p.payout_intent_id = pi.id
+      WHERE pi.id = NEW.id;
+    IF NEW.platform_fee_pence > 0 AND fee_status IS DISTINCT FROM 'approved' THEN
+      RAISE EXCEPTION 'Platform maintenance fee payment must be approved before saver payout'
+        USING ERRCODE = '23514';
+    END IF;
+    IF payout_row_id IS NULL OR NOT EXISTS (SELECT 1 FROM receipts WHERE payout_id = payout_row_id) THEN
+      RAISE EXCEPTION 'A saver payout receipt must exist before payout is marked paid'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS payout_intent_requires_approved_platform_fee ON payout_intents;
+CREATE TRIGGER payout_intent_requires_approved_platform_fee
+BEFORE UPDATE OF status ON payout_intents
+FOR EACH ROW EXECUTE FUNCTION require_approved_platform_fee_before_intent_paid();
