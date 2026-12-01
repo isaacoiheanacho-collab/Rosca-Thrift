@@ -11,6 +11,30 @@ import { decryptSensitiveField } from '../../utils/secure-fields';
 import { calculatePayout } from '../payouts/payout-calculator';
 
 const router = Router();
+
+router.get('/pwa-manifest', asyncRoute(async (req, res) => {
+ const slug=z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).parse(req.query.branch);
+ const result=await pool.query("SELECT name,slug FROM branches WHERE slug=$1 AND status='active' LIMIT 1",[slug]);
+ if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'This community is not available'});
+ const name=String(result.rows[0].name);
+ res.setHeader('Content-Type','application/manifest+json; charset=utf-8');
+ res.setHeader('Cache-Control','public, max-age=300');
+ res.json({
+  id:`/join/index.html?branch=${encodeURIComponent(slug)}`,
+  name:`${name} — ROSCA Thrift & Savings`,
+  short_name:name.slice(0,24),
+  description:`Join the savings community at ${name}`,
+  start_url:`/join/index.html?branch=${encodeURIComponent(slug)}`,
+  scope:'/',
+  display:'standalone',
+  background_color:'#0b0e11',
+  theme_color:'#073F32',
+  icons:[
+   {src:'/icons/icon-192.png',sizes:'192x192',type:'image/png'},
+   {src:'/icons/icon-512.png',sizes:'512x512',type:'image/png'}
+  ]
+ });
+}));
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
   (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
 
