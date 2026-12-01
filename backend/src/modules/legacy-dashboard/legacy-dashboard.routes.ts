@@ -12,6 +12,10 @@ import { calculatePayout } from '../payouts/payout-calculator';
 
 const router = Router();
 
+
+const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
+  (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
+
 router.get('/pwa-manifest', asyncRoute(async (req, res) => {
  const slug=z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).parse(req.query.branch);
  const result=await pool.query("SELECT name,slug FROM branches WHERE slug=$1 AND status='active' LIMIT 1",[slug]);
@@ -35,8 +39,6 @@ router.get('/pwa-manifest', asyncRoute(async (req, res) => {
   ]
  });
 }));
-const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
 
 async function branchForUser(req: Request): Promise<string> {
   if (req.auth!.role === 'SUPER_ADMIN') {
