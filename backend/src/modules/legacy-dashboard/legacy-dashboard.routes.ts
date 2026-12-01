@@ -52,7 +52,7 @@ router.get('/branch-admin/stats', requireAuth, asyncRoute(async (req, res) => {
       JOIN circle_configurations cc ON cc.id=t.configuration_id
       WHERE t.branch_id=$1 AND ($2::uuid IS NULL OR t.configuration_id=$2)
         AND c.status IN('received','reconciled')
-      GROUP BY c.tenant_id,cc.name ORDER BY cc.name,t.tenant_sequence`,[branchId,configurationId]),
+      GROUP BY c.tenant_id,cc.name,t.tenant_sequence ORDER BY cc.name,t.tenant_sequence`,[branchId,configurationId]),
   ]);
   res.json({ ok: true, data: {
     tenants: tenants.rows[0],
