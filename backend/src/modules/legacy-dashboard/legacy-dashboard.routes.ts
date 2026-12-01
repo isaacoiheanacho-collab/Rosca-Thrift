@@ -312,28 +312,31 @@ router.get('/branch-admin/kyc',requireAuth,asyncRoute(async(req,res)=>{
  })));
  res.json({ok:true,data:{submissions,total:Number(result.rows[0]?.total_count||0),limit,offset}});
 }));
-async function reviewLegacyKyc(req:Request,res:Response,decision:'under_review'|'rejected'){
+async function reviewLegacyKyc(req:Request,res:Response,decision:'approved'|'rejected'){
  const id=z.string().uuid().parse(req.params.id);
  const reason=decision==='rejected'?z.string().trim().min(5).max(500).parse(req.body.reason):null;
  const result=await pool.query(`SELECT kr.id,kr.status,kr.tenant_member_id,t.id AS tenant_id,t.branch_id,kr.user_id
-  FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1`,[id]);
+  FROM kyc_records kr JOIN tenant_members tm ON tm.id=kr.tenant_member_id JOIN tenants t ON t.id=tm.tenant_id WHERE kr.id=$1::uuid`,[id]);
  const row=result.rows[0];if(!row)throw new AppError({code:'KYC_NOT_FOUND',httpStatus:404,message:'KYC submission not found'});
  if(req.auth!.role!=='SUPER_ADMIN'){
-  const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1 AND user_id=$2 AND status='active'",[row.branch_id,req.auth!.userId]);
+  const access=await pool.query("SELECT 1 FROM branch_admins WHERE branch_id=$1::uuid AND user_id=$2::uuid AND status='active'",[row.branch_id,req.auth!.userId]);
   if(!access.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot review this KYC submission'});
  }
  if(!['submitted','under_review'].includes(row.status))throw new AppError({code:'KYC_ALREADY_REVIEWED',httpStatus:409,message:'This KYC submission has already been decided'});
- const next=decision==='rejected'?'rejected':'under_review';
- await pool.query(`UPDATE kyc_records SET status=$1,reviewed_at=CASE WHEN $1='rejected' THEN NOW() ELSE NULL END,
-  reviewed_by_user_id=CASE WHEN $1='rejected' THEN $2::uuid ELSE NULL::uuid END WHERE id=$3::uuid`,[next,req.auth!.userId,id]);
- if(decision==='rejected')await pool.query("UPDATE tenant_members SET onboarding_status='rejected' WHERE id=$1",[row.tenant_member_id]);
+ const next=decision;
+ await pool.query(`UPDATE kyc_records SET status=$1,reviewed_at=NOW(),reviewed_by_user_id=$2::uuid WHERE id=$3::uuid`,[next,req.auth!.userId,id]);
+ if(decision==='approved'){
+  await pool.query("UPDATE tenant_members SET onboarding_status='approved',verification_status='approved',verified_at=NOW() WHERE id=$1::uuid",[row.tenant_member_id]);
+ }else{
+  await pool.query("UPDATE tenant_members SET onboarding_status='rejected',verification_status='rejected' WHERE id=$1::uuid",[row.tenant_member_id]);
+ }
  await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
-  VALUES($1,$2,$3,'kyc_record',$4,'kyc_branch_reviewed',$5,$6,$7::jsonb)`,
-  [row.branch_id,row.tenant_id,req.auth!.userId,id,row.status,next,JSON.stringify({reason})]);
- await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at) VALUES($1,$2,'in_app',$3,$4::jsonb,'sent',NOW())`,[row.user_id,row.tenant_id,decision==='rejected'?'kyc.rejected':'kyc.under_review',JSON.stringify({kycId:id,status:next,reason})]);
+  VALUES($1::uuid,$2::uuid,$3::uuid,'kyc_record',$4::uuid,$5,$6,$7,$8::jsonb)`,
+  [row.branch_id,row.tenant_id,req.auth!.userId,id,decision==='approved'?'kyc_branch_approved':'kyc_branch_rejected',row.status,next,JSON.stringify({reason})]);
+ await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at) VALUES($1::uuid,$2::uuid,'in_app',$3,$4::jsonb,'sent',NOW())`,[row.user_id,row.tenant_id,decision==='rejected'?'kyc.rejected':'kyc.approved',JSON.stringify({kycId:id,status:next,reason})]);
  res.json({ok:true,data:{id,status:next.toUpperCase()}});
 }
-router.patch('/branch-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'under_review');}));
+router.patch('/branch-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'approved');}));
 router.patch('/branch-admin/kyc/:id/reject',requireAuth,asyncRoute(async(req,res)=>{await reviewLegacyKyc(req,res,'rejected');}));
 router.patch('/super-admin/kyc/:id/approve',requireAuth,asyncRoute(async(req,res)=>{
  if(req.auth!.role!=='SUPER_ADMIN')throw new AppError({code:'SUPER_ADMIN_REQUIRED',httpStatus:403,message:'Only a Super Admin can confirm KYC'});
