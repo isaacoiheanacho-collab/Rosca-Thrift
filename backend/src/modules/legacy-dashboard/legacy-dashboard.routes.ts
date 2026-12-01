@@ -1019,8 +1019,9 @@ router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(as
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const found=await client.query(`SELECT f.*,pi.tenant_id,pi.platform_fee_pence,pi.status AS payout_status
+  const found=await client.query(`SELECT f.*,pi.tenant_id,pi.platform_fee_pence,pi.status AS payout_status,t.branch_id
    FROM platform_maintenance_fee_payments f JOIN payout_intents pi ON pi.id=f.payout_intent_id
+   JOIN tenants t ON t.id=pi.tenant_id
    WHERE f.payout_intent_id=$1 FOR UPDATE OF f,pi`,[id]);
   const row=found.rows[0];if(!row)throw new AppError({code:'FEE_PAYMENT_NOT_FOUND',httpStatus:404,message:'No fee payment evidence found for this payout'});
   if(row.status!=='pending')throw new AppError({code:'FEE_PAYMENT_ALREADY_REVIEWED',httpStatus:409,message:'This fee payment has already been reviewed'});
