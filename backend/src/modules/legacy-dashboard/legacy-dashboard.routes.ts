@@ -1058,9 +1058,14 @@ router.post('/super-admin/payouts/fees/:feeId/reject',requireAuth,asyncRoute(asy
   WHERE payout_intent_id=$3 AND status='pending' RETURNING id,branch_id,payout_intent_id,amount_pence`,[req.auth!.userId,reason,id]);
  if(!result.rowCount)throw new AppError({code:'FEE_PAYMENT_NOT_PENDING',httpStatus:409,message:'No pending fee payment was found for review'});
  const row=result.rows[0];
- await pool.query(`INSERT INTO lifecycle_events(branch_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
-  VALUES($1,$2,'platform_fee_payment',$3,'platform_fee_payment_rejected','pending','rejected',$4::jsonb)`,
-  [row.branch_id,req.auth!.userId,row.id,JSON.stringify({reason,payoutIntentId:id})]);
+ const tenant=await pool.query("SELECT tenant_id FROM payout_intents WHERE id=$1",[id]);
+ await pool.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
+  VALUES($1,$2,$3,'platform_fee_payment',$4,'platform_fee_payment_rejected','pending','rejected',$5::jsonb)`,
+  [row.branch_id,tenant.rows[0]?.tenant_id||null,req.auth!.userId,row.id,JSON.stringify({reason,payoutIntentId:id})]);
+ const admins=await pool.query("SELECT user_id FROM branch_admins WHERE branch_id=$1 AND status='active'",[row.branch_id]);
+ for(const admin of admins.rows)await pool.query(`INSERT INTO notifications(user_id,channel,notification_type,payload,status,sent_at)
+  VALUES($1,'in_app','platform_fee.payment_rejected',$2::jsonb,'sent',NOW())`,
+  [admin.user_id,JSON.stringify({payoutIntentId:id,feePaymentId:row.id,reason})]);
  res.json({ok:true,data:{id,status:'REJECTED'}});
 }));
 
