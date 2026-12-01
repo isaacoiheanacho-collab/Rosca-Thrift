@@ -762,8 +762,7 @@ router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(asy
  await pool.query("UPDATE payouts SET status='paid',payment_provider='manual',payment_reference=$1,paid_at=NOW() WHERE payout_intent_id=$2",[reference,id]);
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'payout_paid',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.net_payout_pence),id,reference]);
- if(BigInt(row.platform_fee_pence)>0n)await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
-  VALUES($1,$2,'platform_fee_withheld',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.platform_fee_pence),id,reference]);
+
  await pool.query(`INSERT INTO notifications(user_id,tenant_id,channel,notification_type,payload,status,sent_at)
   SELECT user_id,$1,'in_app','payout.paid',$2::jsonb,'sent',NOW() FROM tenant_members WHERE id=$3`,
   [row.tenant_id,JSON.stringify({payoutIntentId:id,netPayoutPence:row.net_payout_pence,paymentReference:reference}),row.recipient_member_id]);
@@ -1039,6 +1038,9 @@ router.post('/super-admin/payouts/fees/:feeId/confirm',requireAuth,asyncRoute(as
   if(row.status!=='pending')throw new AppError({code:'FEE_PAYMENT_ALREADY_REVIEWED',httpStatus:409,message:'This fee payment has already been reviewed'});
   if(Number(row.amount_pence)!==Number(row.platform_fee_pence))throw new AppError({code:'PLATFORM_FEE_AMOUNT_MISMATCH',httpStatus:409,message:'Submitted payment does not match the configured fee'});
   await client.query("UPDATE platform_maintenance_fee_payments SET status='approved',reviewed_by_user_id=$1,reviewed_at=NOW(),updated_at=NOW() WHERE id=$2",[req.auth!.userId,row.id]);
+  await client.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
+   VALUES($1,$2,'platform_fee_paid',$3,'platform_fee_payment',$4,$5,'recorded')`,
+   [row.branch_id,row.tenant_id,row.amount_pence,row.id,row.transfer_reference]);
   await client.query(`INSERT INTO lifecycle_events(branch_id,tenant_id,actor_user_id,entity_type,entity_id,event_type,previous_state,new_state,metadata)
    SELECT $1,$2,$3,'platform_fee_payment',$4,'platform_fee_payment_approved','pending','approved',$5::jsonb`,
    [row.branch_id||null,row.tenant_id,req.auth!.userId,row.id,JSON.stringify({payoutIntentId:id,amountPence:row.amount_pence})]);
