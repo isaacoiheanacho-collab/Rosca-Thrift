@@ -1,0 +1,59 @@
+-- 006: Explicit platform maintenance-fee payment and Super Admin approval.
+-- Fees are paid by the Branch Admin to the platform account; approval unlocks the
+-- corresponding saver payout. This replaces automatic fee withholding as a workflow.
+
+CREATE TABLE IF NOT EXISTS platform_maintenance_account (
+  id SMALLINT PRIMARY KEY CHECK (id = 1),
+  bank_name TEXT NOT NULL CHECK (length(btrim(bank_name)) BETWEEN 2 AND 80),
+  account_name TEXT NOT NULL CHECK (length(btrim(account_name)) BETWEEN 2 AND 160),
+  sort_code_ciphertext TEXT NOT NULL,
+  account_number_ciphertext TEXT NOT NULL,
+  updated_by_user_id UUID REFERENCES users(id) ON DELETE RESTRICT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS platform_maintenance_fee_payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  payout_intent_id UUID NOT NULL UNIQUE REFERENCES payout_intents(id) ON DELETE RESTRICT,
+  branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  amount_pence BIGINT NOT NULL CHECK (amount_pence > 0),
+  transfer_reference TEXT NOT NULL CHECK (length(btrim(transfer_reference)) BETWEEN 3 AND 160),
+  sender_name TEXT NOT NULL CHECK (length(btrim(sender_name)) BETWEEN 2 AND 200),
+  storage_key TEXT NOT NULL UNIQUE,
+  content_type TEXT NOT NULL CHECK (content_type IN ('application/pdf','image/jpeg','image/png')),
+  submitted_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','approved','rejected')),
+  reviewed_by_user_id UUID REFERENCES users(id) ON DELETE RESTRICT,
+  reviewed_at TIMESTAMPTZ,
+  rejection_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT platform_fee_payment_amount_matches_payout
+    CHECK (amount_pence > 0)
+);
+
+CREATE INDEX IF NOT EXISTS platform_fee_payments_status_created_idx
+  ON platform_maintenance_fee_payments(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS platform_fee_payments_branch_idx
+  ON platform_maintenance_fee_payments(branch_id, created_at DESC);
+
+-- Prevent accidental modification of the financial amount or target after submission.
+CREATE OR REPLACE FUNCTION protect_platform_fee_payment_terms()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF NEW.payout_intent_id IS DISTINCT FROM OLD.payout_intent_id
+     OR NEW.branch_id IS DISTINCT FROM OLD.branch_id
+     OR NEW.amount_pence IS DISTINCT FROM OLD.amount_pence
+     OR NEW.storage_key IS DISTINCT FROM OLD.storage_key
+     OR NEW.submitted_by_user_id IS DISTINCT FROM OLD.submitted_by_user_id THEN
+    RAISE EXCEPTION 'Submitted platform fee payment terms are immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS platform_fee_payment_terms_immutable ON platform_maintenance_fee_payments;
+CREATE TRIGGER platform_fee_payment_terms_immutable
+BEFORE UPDATE ON platform_maintenance_fee_payments
+FOR EACH ROW EXECUTE FUNCTION protect_platform_fee_payment_terms();
