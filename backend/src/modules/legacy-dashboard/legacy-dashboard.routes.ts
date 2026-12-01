@@ -739,8 +739,21 @@ router.get('/tenants/me/receipts',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/saver/pool-account',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
  if(!me){res.json({ok:true,data:null});return;}
- const result=await pool.query("SELECT provider,account_name,masked_account_identifier,status FROM pool_account_references WHERE branch_id=$1 AND status='active' ORDER BY created_at DESC LIMIT 1",[me.branch_id]);
- const row=result.rows[0];res.json({ok:true,data:row?{status:'APPROVED',account_holder_name:row.account_name,bank_name:row.provider,account_number:row.masked_account_identifier}:null});
+ // The reference table stores only a masked identifier. Retrieve the full
+ // transfer destination from the approved branch-level KYC record instead.
+ const result=await pool.query(`SELECT bank_name,account_name,sort_code_ciphertext,account_number_ciphertext
+  FROM kyc_records
+  WHERE branch_id=$1 AND tenant_member_id IS NULL AND status='approved'
+  ORDER BY reviewed_at DESC NULLS LAST,submitted_at DESC NULLS LAST,created_at DESC
+  LIMIT 1`,[me.branch_id]);
+ const row=result.rows[0];
+ res.json({ok:true,data:row?{
+  status:'APPROVED',
+  account_holder_name:row.account_name,
+  bank_name:row.bank_name,
+  sort_code:decryptSensitiveField(row.sort_code_ciphertext),
+  account_number:decryptSensitiveField(row.account_number_ciphertext)
+ }:null});
 }));
 
 
