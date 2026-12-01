@@ -149,6 +149,8 @@ router.get('/branch-admin/tenants/summary', requireAuth, asyncRoute(async (req, 
       c.name AS configuration_name,c.contribution_amount_pence,c.frequency,
       COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS occupied_positions,
       COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved' AND tm.verification_status='approved' AND u.phone_verified_at IS NOT NULL)::int AS verified_members,
+      COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved' AND tm.verification_status='approved')::int AS kyc_approved_members,
+      COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND u.phone_verified_at IS NOT NULL)::int AS phone_verified_members,
       COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
         (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle
     FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id
@@ -159,7 +161,7 @@ router.get('/branch-admin/tenants/summary', requireAuth, asyncRoute(async (req, 
     id:r.id, configurationId:r.configuration_id, configurationName:r.configuration_name,name:r.configuration_name,
     sequence:r.tenant_sequence,currentTenure:r.tenant_sequence,capacity:r.capacity,memberCapacity:r.capacity,
     memberCount:r.occupied_positions,currentCycle:r.current_cycle||1,createdAt:r.created_at,status:String(r.status).toUpperCase(),
-    occupiedPositions:r.occupied_positions,verifiedMembers:r.verified_members,
+    occupiedPositions:r.occupied_positions,verifiedMembers:r.verified_members,kycApprovedMembers:r.kyc_approved_members,phoneVerifiedMembers:r.phone_verified_members,
     contributionAmountPence:r.contribution_amount_pence,frequency:String(r.frequency).toUpperCase(),
   }))}});
 }));
