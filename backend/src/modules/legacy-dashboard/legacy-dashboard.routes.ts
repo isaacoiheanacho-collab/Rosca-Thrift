@@ -830,20 +830,22 @@ router.patch('/branch-admin/branches/:branchId/content',requireAuth,asyncRoute(a
 
 router.get('/super-admin/payouts/fees',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
- const state=String(req.query.state||'ALL').toUpperCase();
- const result=await pool.query(`SELECT pi.id,pi.tenant_id,pi.collection_position,pi.platform_fee_bps,pi.platform_fee_pence,
-  pi.net_payout_pence,pi.status,t.branch_id,t.tenant_sequence,b.name AS branch_name,c.name AS configuration_name,
-  u.full_name AS admin_name
-  FROM payout_intents pi JOIN tenants t ON t.id=pi.tenant_id JOIN branches b ON b.id=t.branch_id
-  JOIN circle_configurations c ON c.id=t.configuration_id
+ const state=String(req.query.state||'PENDING').toUpperCase();
+ const result=await pool.query(`SELECT f.id AS fee_payment_id,f.payout_intent_id AS id,f.status AS fee_status,
+  f.amount_pence,f.transfer_reference,f.sender_name,f.created_at,f.reviewed_at,f.rejection_reason,
+  f.storage_key,pi.tenant_id,pi.collection_position,pi.platform_fee_bps,pi.net_payout_pence,
+  pi.status AS payout_status,t.branch_id,t.tenant_sequence,b.name AS branch_name,c.name AS configuration_name,u.full_name AS admin_name
+  FROM platform_maintenance_fee_payments f JOIN payout_intents pi ON pi.id=f.payout_intent_id
+  JOIN tenants t ON t.id=pi.tenant_id JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
   LEFT JOIN LATERAL(SELECT ba.user_id FROM branch_admins ba WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) ba ON TRUE
   LEFT JOIN users u ON u.id=ba.user_id
-  WHERE pi.platform_fee_pence>0 AND ($1='ALL' OR ($1='PENDING' AND pi.status IN('pending','approved')) OR ($1='CONFIRMED' AND pi.status='paid'))
-  ORDER BY pi.created_at DESC LIMIT 500`,[state]);
- res.json({ok:true,data:{intents:result.rows.map(r=>({...r,branchName:r.branch_name,adminName:r.admin_name,tenantName:r.configuration_name,
-  cycle:r.collection_position,tenure:r.tenant_sequence,reference:r.id,feeReference:r.status==='paid'?'AUTO-WITHHELD-'+r.id:null,
-  feeAmountPence:r.platform_fee_pence,amountGbp:(Number(r.platform_fee_pence)/100).toFixed(2),
-  state:r.status==='paid'?'CONFIRMED':r.status==='failed'?'FAILED':r.status==='reversed'?'REVERSED':'PENDING'})),total:result.rowCount}});
+  WHERE ($1='ALL' OR ($1='PENDING' AND f.status='pending') OR ($1='CONFIRMED' AND f.status='approved') OR ($1='REJECTED' AND f.status='rejected'))
+  ORDER BY f.created_at DESC LIMIT 500`,[state]);
+ const intents=await Promise.all(result.rows.map(async r=>({...r,branchName:r.branch_name,adminName:r.admin_name,tenantName:r.configuration_name,
+  cycle:r.collection_position,tenure:r.tenant_sequence,reference:r.payout_intent_id,feeReference:r.transfer_reference,
+  feeAmountPence:r.amount_pence,amountGbp:(Number(r.amount_pence)/100).toFixed(2),state:String(r.fee_status).toUpperCase(),
+  receiptUrl:await getPresignedDownloadUrl(r.storage_key,300)})));
+ res.json({ok:true,data:{intents,total:intents.length}});
 }));
 router.get('/super-admin/branch-pool-account/pending',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
