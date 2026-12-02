@@ -151,8 +151,11 @@ router.get('/branch-admin/tenants/summary', requireAuth, asyncRoute(async (req, 
       COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved' AND tm.verification_status='approved' AND u.phone_verified_at IS NOT NULL)::int AS verified_members,
       COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND tm.onboarding_status='approved' AND tm.verification_status='approved')::int AS kyc_approved_members,
       COUNT(tm.id) FILTER(WHERE tm.registration_status='registered' AND u.phone_verified_at IS NOT NULL)::int AS phone_verified_members,
-      COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
-        (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle
+      COALESCE(
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status IN('open','completed')
+      AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=t.id AND pi.collection_position=cp.period_number AND pi.status='paid')),
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status='scheduled'),
+    (SELECT MAX(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id),1) AS current_cycle
     FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id
     LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
     LEFT JOIN users u ON u.id=tm.user_id
@@ -519,8 +522,11 @@ router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);
  const result=await pool.query(`SELECT t.id,c.name AS name,b.name AS branch_name,u.full_name AS admin_name,
   t.status,t.tenant_sequence AS current_tenure,t.capacity,
-  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
-   (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+  COALESCE(
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status IN('open','completed')
+      AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=t.id AND pi.collection_position=cp.period_number AND pi.status='paid')),
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status='scheduled'),
+    (SELECT MAX(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id),1) AS current_cycle,
   (SELECT COUNT(*)::int FROM tenant_members WHERE tenant_id=t.id AND registration_status='registered') AS member_count
   FROM tenants t JOIN branches b ON b.id=t.branch_id JOIN circle_configurations c ON c.id=t.configuration_id
   LEFT JOIN LATERAL(SELECT ba.user_id FROM branch_admins ba WHERE ba.branch_id=b.id AND ba.status='active' ORDER BY ba.created_at LIMIT 1) ba ON TRUE
@@ -530,8 +536,11 @@ router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const result=await pool.query(`SELECT t.id,c.name AS name,t.status,t.tenant_sequence AS current_tenure,t.capacity,
-  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
-   (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+  COALESCE(
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status IN('open','completed')
+      AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=t.id AND pi.collection_position=cp.period_number AND pi.status='paid')),
+    (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status='scheduled'),
+    (SELECT MAX(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id),1) AS current_cycle,
   (SELECT COUNT(*)::int FROM tenant_members WHERE tenant_id=t.id AND registration_status='registered') AS member_count
   FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id WHERE t.branch_id=$1 ORDER BY t.created_at DESC LIMIT 500`,[id]);
  res.json({ok:true,data:{tenants:result.rows.map(r=>({...r,status:String(r.status).toUpperCase(),currentCycle:r.current_cycle,memberCount:r.member_count}))}});
