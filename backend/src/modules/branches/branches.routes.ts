@@ -50,7 +50,7 @@ router.get('/:slug/public', asyncRoute(async (req, res) => {
   );
   if (!branch.rowCount) throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Community not found or not active'});
   const configurations = await pool.query(
-    `SELECT id,name,contribution_amount_pence,frequency,max_co_savers,duration_periods,maintenance_fee_bps
+    `SELECT id,reference_code,name,contribution_amount_pence,frequency,max_co_savers,duration_periods,maintenance_fee_bps
      FROM circle_configurations WHERE branch_id=$1 AND status='active' AND public_join_enabled=TRUE
      ORDER BY created_at DESC`,
     [branch.rows[0].id],
@@ -79,7 +79,7 @@ router.get('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId);
  if(req.auth!.role==='BRANCH_ADMIN'||req.auth!.role==='SUPER_ADMIN')await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
  else {const member=await pool.query(`SELECT 1 FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id WHERE t.branch_id=$1 AND tm.user_id=$2 AND tm.registration_status='registered' LIMIT 1`,[id,req.auth!.userId]);if(!member.rowCount)throw new AppError({code:'BRANCH_FORBIDDEN',httpStatus:403,message:'You cannot view this branch'});}
- const result=await pool.query('SELECT b.id,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,pc.about_text,pc.terms_text,pc.privacy_text FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id WHERE b.id=$1',[id]);
+ const result=await pool.query('SELECT b.id,b.reference_code,b.name,b.slug,b.status,b.contact_email,b.contact_phone,b.description,b.created_at,pc.about_text,pc.terms_text,pc.privacy_text FROM branches b LEFT JOIN branch_public_content pc ON pc.branch_id=b.id WHERE b.id=$1',[id]);
  if(!result.rowCount)throw new AppError({code:'BRANCH_NOT_FOUND',httpStatus:404,message:'Branch not found'});
  const row=result.rows[0];
  res.json({ok:true,data:{...row,contactEmail:row.contact_email,contactPhone:row.contact_phone,aboutText:row.about_text ?? row.description,branchTerms:row.terms_text ?? '',branchPrivacy:row.privacy_text ?? '',
@@ -89,7 +89,7 @@ router.patch('/:branchId/settings',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.branchId);await requireBranchAdmin(id,req.auth!.userId,req.auth!.role);
  const input=z.object({name:z.string().trim().min(2).max(120),contactEmail:z.string().email().max(254).nullable(),contactPhone:z.string().trim().max(24).nullable(),description:z.string().trim().max(1000).nullable()}).strict().parse(req.body);
  const result=await pool.query(`UPDATE branches SET name=$1,contact_email=$2,contact_phone=$3,description=$4 WHERE id=$5
- RETURNING id,name,slug,status,contact_email,contact_phone,description`,[input.name,input.contactEmail,input.contactPhone,input.description,id]);
+ RETURNING id,reference_code,name,slug,status,contact_email,contact_phone,description`,[input.name,input.contactEmail,input.contactPhone,input.description,id]);
  res.json({ok:true,data:result.rows[0]});
 }));
 router.get('/:branchId/admins',requireAuth,asyncRoute(async(req,res)=>{
