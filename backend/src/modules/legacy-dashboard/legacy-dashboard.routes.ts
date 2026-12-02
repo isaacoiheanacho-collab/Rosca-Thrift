@@ -723,7 +723,20 @@ router.post('/branch-admin/contributions/:contributionId/reject',requireAuth,asy
 router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
  const me=await currentSaverTenant(req.auth!.userId);
  if(!me){res.json({ok:true,data:null});return;}
- const period=await pool.query("SELECT id,period_number,due_at FROM contribution_periods WHERE tenant_id=$1 AND status='open' ORDER BY period_number LIMIT 1",[me.tenant_id]);
+ const period=await pool.query(`SELECT cp.id,cp.period_number,cp.due_at
+  FROM contribution_periods cp
+  WHERE cp.tenant_id=$1 AND cp.status='open'
+    AND NOT EXISTS(
+      SELECT 1 FROM contribution_periods prior
+      WHERE prior.tenant_id=cp.tenant_id AND prior.period_number<cp.period_number
+        AND NOT EXISTS(
+          SELECT 1 FROM payout_intents pi
+          WHERE pi.tenant_id=prior.tenant_id
+            AND pi.collection_position=prior.period_number
+            AND pi.status='paid'
+        )
+    )
+  ORDER BY cp.period_number LIMIT 1`,[me.tenant_id]);
  if(!period.rowCount){res.json({ok:true,data:null});return;}
  const result=await pool.query(`SELECT c.id,c.status,c.payment_reference,
   EXISTS(SELECT 1 FROM receipts r WHERE r.contribution_id=c.id) AS has_receipt
