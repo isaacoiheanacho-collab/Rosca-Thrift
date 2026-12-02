@@ -14,6 +14,7 @@ const recordSchema = z.object({
 }).strict();
 const statusSchema = z.object({
   status: z.enum(['received', 'failed', 'reconciled']),
+  bankTransactionReference: z.string().trim().min(3).max(160).optional(),
   paymentReference: z.string().trim().min(3).max(160).optional(),
 }).strict();
 const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
@@ -47,7 +48,7 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
       `INSERT INTO contributions (tenant_id, period_id, tenant_member_id, amount_pence, idempotency_key)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING id, tenant_id, period_id, tenant_member_id, amount_pence, status, created_at`,
+       RETURNING id, tenant_id, period_id, tenant_member_id, amount_pence, status, payment_reference, created_at`,
       [input.tenantId, input.periodId, row.member_id, input.amountPence, input.idempotencyKey],
     );
     if (!result.rowCount) throw new AppError({ code: 'DUPLICATE_IDEMPOTENCY_KEY', httpStatus: 409, message: 'This contribution request has already been submitted' });
@@ -87,15 +88,15 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
       if (contribution.status !== 'pending') {
         throw new AppError({ code: 'INVALID_CONTRIBUTION_TRANSITION', httpStatus: 409, message: 'Only pending contributions can be marked received or failed' });
       }
-      if (input.status === 'received' && !input.paymentReference) {
+      if (input.status === 'received' && !(input.bankTransactionReference || input.paymentReference)) {
         throw new AppError({ code: 'PAYMENT_REFERENCE_REQUIRED', httpStatus: 400, message: 'A payment reference is required to confirm receipt' });
       }
       const result = await tx.query(
-        `UPDATE contributions SET status = $1, payment_reference = $2,
+        `UPDATE contributions SET status = $1, bank_transaction_reference = COALESCE($2, bank_transaction_reference),
            received_at = CASE WHEN $1 = 'received' THEN NOW() ELSE NULL END
          WHERE id = $3
          RETURNING id, tenant_id, period_id, tenant_member_id, amount_pence, status, payment_reference, received_at`,
-        [input.status, input.paymentReference ?? null, contributionId],
+        [input.status, input.bankTransactionReference ?? input.paymentReference ?? null, contributionId],
       );
       await tx.query(
         `INSERT INTO lifecycle_events
@@ -109,7 +110,7 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
         await tx.query(
           `INSERT INTO notifications (user_id, tenant_id, channel, notification_type, payload, status, sent_at)
            VALUES ($1, $2, 'in_app', 'contribution.received', $3::jsonb, 'sent', NOW())`,
-          [contribution.user_id, contribution.tenant_id, JSON.stringify({ contributionId, amountPence: contribution.amount_pence, paymentReference: input.paymentReference })],
+          [contribution.user_id, contribution.tenant_id, JSON.stringify({ contributionId, amountPence: contribution.amount_pence, paymentReference: contribution.payment_reference, bankTransactionReference: input.bankTransactionReference ?? input.paymentReference ?? null })],
         );
       }
       return result.rows[0];
