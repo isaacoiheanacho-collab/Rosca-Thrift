@@ -153,6 +153,24 @@ CREATE TRIGGER tenants_prevent_delete
 BEFORE DELETE ON tenants
 FOR EACH ROW EXECUTE FUNCTION prevent_tenant_delete();
 
+CREATE OR REPLACE FUNCTION prevent_tenant_reference_identity_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $
+BEGIN
+  IF NEW.configuration_id IS DISTINCT FROM OLD.configuration_id
+     OR NEW.branch_id IS DISTINCT FROM OLD.branch_id
+     OR NEW.tenant_sequence IS DISTINCT FROM OLD.tenant_sequence THEN
+    RAISE EXCEPTION 'Tenant reference identity is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$;
+
+CREATE TRIGGER tenants_reference_identity_immutable
+BEFORE UPDATE ON tenants
+FOR EACH ROW EXECUTE FUNCTION prevent_tenant_reference_identity_change();
+
 CREATE OR REPLACE FUNCTION contribution_reference_for(
   p_tenant_id UUID,
   p_period_id UUID,
