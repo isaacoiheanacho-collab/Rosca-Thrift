@@ -136,7 +136,7 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
       `INSERT INTO ledger_transactions
         (branch_id, tenant_id, transaction_type, amount_pence, reference_type, reference_id, external_reference, status)
        VALUES ($1, $2, 'contribution_received', $3, 'contribution', $4, $5, 'reconciled')`,
-      [contribution.branch_id, contribution.tenant_id, contribution.amount_pence, contribution.id, input.paymentReference ?? contribution.payment_reference],
+      [contribution.branch_id, contribution.tenant_id, contribution.amount_pence, contribution.id, input.bankTransactionReference ?? input.paymentReference ?? null],
     );
     const reconciled = await tx.query<{count:number}>(
       "SELECT COUNT(*)::int AS count FROM contributions WHERE period_id = $1 AND status = 'reconciled'",
