@@ -13,9 +13,9 @@ router.post('/join', requireAuth, asyncRoute(async (req, res) => {
   const { configurationId } = joinSchema.parse(req.body);
   const joined = await withTransaction(async (tx) => {
     const configResult = await tx.query<{
-      id:string;branch_id:string;max_co_savers:number;status:string;public_join_enabled:boolean;
+      id:string;branch_id:string;reference_code:string;max_co_savers:number;status:string;public_join_enabled:boolean;
     }>(
-      `SELECT id, branch_id, max_co_savers, status, public_join_enabled
+      `SELECT id, branch_id, reference_code, max_co_savers, status, public_join_enabled
        FROM circle_configurations WHERE id = $1 FOR UPDATE`,
       [configurationId],
     );
@@ -106,6 +106,8 @@ router.post('/join', requireAuth, asyncRoute(async (req, res) => {
 
     return {
       tenantId: tenant.id,
+      branchReferenceCode: (await tx.query<{reference_code:string}>('SELECT reference_code FROM branches WHERE id=$1',[config.branch_id])).rows[0].reference_code,
+      configurationReferenceCode: config.reference_code,
       tenantSequence: tenant.tenant_sequence,
       position,
       capacity: tenant.capacity,
