@@ -104,7 +104,9 @@ router.get('/circle-overview',requireAuth,asyncRoute(async(req,res)=>{
  const tenant=access.rows[0];
  const period=await pool.query(`SELECT id,period_number,status,due_at
    FROM contribution_periods WHERE tenant_id=$1
-   ORDER BY CASE WHEN status='open' THEN 0 WHEN status='completed' THEN 1 WHEN status='scheduled' THEN 2 ELSE 3 END,
+   ORDER BY CASE WHEN status='open' THEN 0
+     WHEN status='completed' AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=contribution_periods.tenant_id AND pi.collection_position=contribution_periods.period_number AND pi.status='paid') THEN 1
+     WHEN status='scheduled' THEN 2 ELSE 3 END,
     CASE WHEN status='scheduled' THEN period_number END ASC,period_number DESC
    LIMIT 1`,[tenant.id]);
  const current=period.rows[0]||null;
