@@ -21,8 +21,8 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
     }
     const existing = await tx.query('SELECT id FROM branches WHERE slug = $1', [input.slug]);
     if (existing.rowCount) throw new AppError({ code: 'BRANCH_SLUG_TAKEN', httpStatus: 409, message: 'That branch address is already in use' });
-    const created = await tx.query<{id:string;name:string;slug:string;status:string;created_at:Date}>(
-      'INSERT INTO branches (name, slug, status) VALUES ($1, $2, \'pending\') RETURNING id, name, slug, status, created_at',
+    const created = await tx.query<{id:string;reference_code:string;name:string;slug:string;status:string;created_at:Date}>(
+      'INSERT INTO branches (name, slug, status) VALUES ($1, $2, \'pending\') RETURNING id, reference_code, name, slug, status, created_at',
       [input.name, input.slug],
     );
     const row = created.rows[0];
