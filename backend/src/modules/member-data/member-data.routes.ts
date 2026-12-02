@@ -86,7 +86,7 @@ router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  res.json({ok:true,data:result.rows.map(r=>({...r,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.collection_position,dueDate:r.due_at,
   grossPence:r.gross_pool_pence,tvcAdjustmentPence:r.tvc_adjustment_pence,potAfterTvcPence:r.amount_after_tvc_pence,
   platformFeeBps:r.platform_fee_bps,platformFeePence:r.platform_fee_pence,netAmountGbp:(Number(r.net_payout_pence)/100).toFixed(2),
-  state:r.status==='paid'?'CONFIRMED':String(r.status).toUpperCase(),reference:r.payment_reference||r.id})),pagination:{limit,offset}});
+  recipientName:r.recipient_name,state:r.status==='paid'?'CONFIRMED':String(r.status).toUpperCase(),reference:r.payment_reference||r.id})),pagination:{limit,offset}});
 }));
 router.get('/circle-overview',requireAuth,asyncRoute(async(req,res)=>{
  const tenantId=req.query.tenantId?z.string().uuid().parse(req.query.tenantId):null;
@@ -97,9 +97,9 @@ router.get('/circle-overview',requireAuth,asyncRoute(async(req,res)=>{
    WHERE access_tm.user_id=$1 AND access_tm.registration_status='registered'
     AND ($2::uuid IS NULL OR t.id=$2)
    ORDER BY t.created_at DESC LIMIT 1`,[req.auth!.userId,tenantId]);
- if(!access.rowCount)throw new (await import('../../errors/AppError')).AppError({code:'TENANT_MEMBERSHIP_REQUIRED',httpStatus:403,message:'You are not an active member of this circle'});
+ if(!access.rowCount){res.status(403).json({ok:false,error:{code:'TENANT_MEMBERSHIP_REQUIRED',message:'You are not an active member of this circle'}});return;}
  const tenant=access.rows[0];
- const period=await pool.query(`SELECT id,period_number,status,due_at,period_start_at,period_end_at
+ const period=await pool.query(`SELECT id,period_number,status,due_at
    FROM contribution_periods WHERE tenant_id=$1
    ORDER BY CASE WHEN status='open' THEN 0 WHEN status='scheduled' THEN 1 ELSE 2 END,period_number
    LIMIT 1`,[tenant.id]);
