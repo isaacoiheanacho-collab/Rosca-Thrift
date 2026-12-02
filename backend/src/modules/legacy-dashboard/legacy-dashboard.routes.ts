@@ -183,9 +183,10 @@ router.get('/branch-admin/contributions', requireAuth, asyncRoute(async(req,res)
   const branchId=await branchForUser(req);
   const tenantId=req.query.tenantId?z.string().uuid().parse(req.query.tenantId):null;
   const result=await pool.query(`SELECT c.id,c.tenant_id,c.period_id,cp.period_number,c.tenant_member_id,u.full_name,u.phone_e164,
-    tm.position,cc.name AS configuration_name,c.amount_pence::text AS amount_pence,c.status,c.payment_reference,c.received_at,c.reconciled_at,c.created_at,
+    tm.position,t.tenant_sequence,b.reference_code AS branch_reference_code,cc.reference_code AS configuration_reference_code,
+    cc.name AS configuration_name,c.amount_pence::text AS amount_pence,c.status,c.payment_reference,c.bank_transaction_reference,c.received_at,c.reconciled_at,c.created_at,
     rr.id AS receipt_id,rr.storage_key AS receipt_storage_key,rr.created_at AS receipt_created_at
-    FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
+    FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN branches b ON b.id=t.branch_id JOIN circle_configurations cc ON cc.id=t.configuration_id
     JOIN contribution_periods cp ON cp.id=c.period_id JOIN tenant_members tm ON tm.id=c.tenant_member_id
     JOIN users u ON u.id=tm.user_id
     LEFT JOIN LATERAL(SELECT id,storage_key,created_at FROM receipts WHERE contribution_id=c.id ORDER BY created_at DESC LIMIT 1) rr ON TRUE
@@ -193,7 +194,8 @@ router.get('/branch-admin/contributions', requireAuth, asyncRoute(async(req,res)
   const rows=await Promise.all(result.rows.map(async r=>{
     const objectUrl=r.receipt_storage_key?await getPresignedDownloadUrl(r.receipt_storage_key,300):null;
     const base={id:r.id,tenantId:r.tenant_id,tenantName:r.configuration_name,userName:r.full_name,
-      reference:r.payment_reference||('THRIFT-'+String(r.id).slice(0,8)),cycle:r.period_number,
+      reference:r.payment_reference||('THRIFT-'+r.branch_reference_code+'-'+r.configuration_reference_code+'-T'+String(r.tenant_sequence).padStart(3,'0')+'-P'+String(r.period_number).padStart(2,'0')+'-M'+String(r.position).padStart(2,'0')),
+      bankTransactionReference:r.bank_transaction_reference||null,cycle:r.period_number,
       amountPence:r.amount_pence,expectedAmountPence:r.amount_pence,
       receipt:r.receipt_id?{id:r.receipt_id,claimedAmountPence:r.amount_pence,objectUrl}:null,
       objectUrl,uploadedAt:r.receipt_created_at||r.created_at,confirmedAt:r.reconciled_at||r.received_at};
@@ -634,12 +636,12 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
  await uploadObject(key,file.buffer,file.mimetype);
  try{
   const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,payment_reference)
-   VALUES($1,$2,$3,$4,$5,'manual',$6)
-   ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',payment_reference=EXCLUDED.payment_reference,
+   VALUES($1,$2,$3,$4,$5,'manual',NULL)
+   ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',bank_transaction_reference=EXCLUDED.bank_transaction_reference,
     received_at=NULL,reconciled_at=NULL,created_at=NOW()
    WHERE contributions.status IN('pending','failed')
    RETURNING id,tenant_id,period_id,tenant_member_id,amount_pence,status`,
-   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),String(req.body.claimedReference||'').slice(0,160)||null]);
+   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID()]);
   if(!created.rowCount)throw new AppError({code:'CONTRIBUTION_ALREADY_CONFIRMED',httpStatus:409,message:'This contribution has already been confirmed and cannot be resubmitted'});
   const oldReceipts=await pool.query("SELECT id,storage_key FROM receipts WHERE contribution_id=$1",[created.rows[0].id]);
   for(const oldReceipt of oldReceipts.rows)await deleteObject(oldReceipt.storage_key).catch(()=>undefined);
@@ -661,8 +663,9 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
  if(c.status!=='pending')throw new AppError({code:'INVALID_CONTRIBUTION_TRANSITION',httpStatus:409,message:'Contribution is no longer pending'});
  const amount=z.coerce.number().int().positive().parse(req.body.amount);
  if(amount!==Number(c.amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:409,message:'Confirmed amount does not match the configured contribution'});
- const reference=z.string().trim().min(3).max(160).optional().parse(req.body.paymentReference||req.body.reference) || c.payment_reference;
- await pool.query("UPDATE contributions SET status='reconciled',payment_reference=COALESCE($1,payment_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[reference||null,id]);
+ const bankReference=z.string().trim().min(3).max(160).optional().parse(req.body.bankTransactionReference||req.body.paymentReference||req.body.reference);
+ await pool.query("UPDATE contributions SET status='reconciled',bank_transaction_reference=COALESCE($1,bank_transaction_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[bankReference||null,id]);
+ const reference=c.payment_reference;
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,reference||null]);
  const count=await pool.query("SELECT COUNT(*)::int AS count FROM contributions WHERE period_id=$1 AND status='reconciled'",[c.period_id]);
@@ -709,7 +712,7 @@ router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
   FROM contributions c WHERE c.period_id=$1 AND c.tenant_member_id=$2`,[period.rows[0].id,me.member_id]);
  const row=result.rows[0]||null;
  res.json({ok:true,data:{id:row?.id||null,tenantId:me.tenant_id,periodId:period.rows[0].id,
-  expectedAmountPence:me.contribution_amount_pence,reference:row?.payment_reference||('THRIFT-'+me.tenant_id.slice(0,8)+'-'+period.rows[0].period_number+'-'+me.position),
+  expectedAmountPence:me.contribution_amount_pence,reference:row?.payment_reference||(await pool.query('SELECT contribution_reference_for($1::uuid,$2::uuid,$3::uuid) AS reference',[me.tenant_id,period.rows[0].id,me.member_id])).rows[0].reference,
   deadlineAt:period.rows[0].due_at,state:row?.status==='received'||row?.status==='reconciled'?'CONFIRMED':row?.status==='failed'?'REJECTED':'PENDING',
   hasReceipt:Boolean(row?.has_receipt),receiptStatus:row?.status==='failed'?'REJECTED':row?.has_receipt?'PENDING':null}});
 }));
