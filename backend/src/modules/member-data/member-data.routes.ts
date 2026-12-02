@@ -45,7 +45,9 @@ router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
           lt.external_reference,lt.status,lt.occurred_at,cc.name AS tenant_name,t.tenant_sequence,
           COALESCE(cp.period_number,pi.collection_position) AS cycle,
           CASE WHEN lt.reference_type='contribution' THEN contributor.full_name
-               WHEN lt.reference_type='payout_intent' THEN recipient.full_name ELSE NULL END AS member_name
+               WHEN lt.reference_type='payout_intent' THEN recipient.full_name ELSE NULL END AS member_name,
+          member_contribution.payment_reference AS payment_reference,
+          member_contribution.bank_transaction_reference AS bank_transaction_reference
    FROM ledger_transactions lt JOIN tenants t ON t.id=lt.tenant_id
    JOIN circle_configurations cc ON cc.id=t.configuration_id
    LEFT JOIN contributions lc ON lt.reference_type='contribution' AND lc.id=lt.reference_id
@@ -64,8 +66,9 @@ router.get('/ledger',requireAuth,asyncRoute(async(req,res)=>{
    ORDER BY lt.occurred_at DESC,lt.id DESC LIMIT $2 OFFSET $3`,
   [req.auth!.userId,limit,offset]);
  res.json({ok:true,data:result.rows.map(r=>({...r,entryType:['contribution_received','payout_reversal','platform_fee_reversal'].includes(r.transaction_type)?'CREDIT':'DEBIT',
-  amountPence:Math.abs(Number(r.amount_pence)),reference:r.external_reference||String(r.reference_type)+':'+String(r.reference_id),
-  memberName:r.member_name||null,createdAt:r.occurred_at,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.cycle})),pagination:{limit,offset}});
+  amountPence:Math.abs(Number(r.amount_pence)),reference:r.external_reference||r.payment_reference||r.bank_transaction_reference||String(r.reference_type)+':'+String(r.reference_id),
+  paymentReference:r.payment_reference||null,bankTransactionReference:r.bank_transaction_reference||null,
+  transactionType:r.transaction_type,memberName:r.member_name||null,createdAt:r.occurred_at,tenantName:r.tenant_name,tenure:r.tenant_sequence,cycle:r.cycle})),pagination:{limit,offset}});
 }));
 router.get('/payouts',requireAuth,asyncRoute(async(req,res)=>{
  const {limit,offset}=pagination(req);
