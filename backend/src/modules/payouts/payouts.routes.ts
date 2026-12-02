@@ -188,6 +188,13 @@ router.patch('/intents/:intentId/status', requireAuth, asyncRoute(async (req, re
       );
     }
     if (input.status === 'paid') {
+      // Release the next collection period only after the payout is marked paid.
+      await tx.query(
+        `UPDATE contribution_periods SET status = 'open'
+         WHERE tenant_id = $1 AND period_number = $2 AND status = 'scheduled'
+           AND EXISTS (SELECT 1 FROM payout_intents WHERE tenant_id = $1 AND collection_position = $3 AND status = 'paid')`,
+        [intent.tenant_id, Number(result.rows[0].collection_position) + 1, result.rows[0].collection_position],
+      );
       await tx.query(
         `INSERT INTO ledger_transactions
           (branch_id, tenant_id, transaction_type, amount_pence, reference_type, reference_id, external_reference, status)
