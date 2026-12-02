@@ -268,10 +268,10 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
  ]);
  const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position));
  const statusMap:Record<string,string>={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
- const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows[0];
+ const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows.find(p=>p.status==='scheduled')||periods.rows[0];
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
-    currentCycle:myPayout?.collection_position||currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
+    currentCycle:currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
     contributionAmountPence:me.contribution_amount_pence,frequency:String(me.frequency).toUpperCase(),
     renewalState:me.status==='renewal_voting'?'VOTING':me.status==='completed'?'COMPLETED':'NONE'},
   mySlot:me.position,cycleComplete:Boolean(myPayout),
@@ -672,7 +672,7 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
  const count=await pool.query("SELECT COUNT(*)::int AS count FROM contributions WHERE period_id=$1 AND status='reconciled'",[c.period_id]);
  if(count.rows[0].count===c.capacity){
   await pool.query("UPDATE contribution_periods SET status='completed' WHERE id=$1",[c.period_id]);
-  await pool.query("UPDATE contribution_periods SET status='open' WHERE tenant_id=$1 AND period_number=$2 AND status='scheduled'",[c.tenant_id,c.period_number+1]);
+  // Next period is released only after the current payout is confirmed paid.
   const recipient=await pool.query("SELECT id FROM tenant_members WHERE tenant_id=$1 AND position=$2 AND registration_status='registered' AND onboarding_status='approved' AND verification_status='approved'",[c.tenant_id,c.period_number]);
   if(recipient.rowCount){
    const calc=calculatePayout({contributionAmountPence:BigInt(c.contribution_amount_pence),configuredCapacity:c.capacity,
@@ -892,6 +892,8 @@ router.post('/branch-admin/payouts/:intentId/confirm',requireAuth,asyncRoute(asy
  const reference='PAYOUT-RECEIPT-'+receipt.rows[0].id;
  await pool.query("UPDATE payout_intents SET status='paid' WHERE id=$1",[id]);
  await pool.query("UPDATE payouts SET status='paid',payment_provider='manual',payment_reference=$1,paid_at=NOW() WHERE payout_intent_id=$2",[reference,id]);
+ // Open the next scheduled period only after this payout status is paid.
+ await pool.query("UPDATE contribution_periods SET status='open' WHERE tenant_id=$1 AND period_number=$2 AND status='scheduled' AND EXISTS (SELECT 1 FROM payout_intents WHERE tenant_id=$1 AND collection_position=$3 AND status='paid')",[row.tenant_id,Number(row.collection_position)+1,row.collection_position]);
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
   VALUES($1,$2,'payout_paid',$3,'payout_intent',$4,$5,'recorded')`,[row.branch_id,row.tenant_id,-BigInt(row.net_payout_pence),id,reference]);
 
