@@ -635,13 +635,15 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
  const key='receipts/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
  await uploadObject(key,file.buffer,file.mimetype);
  try{
+  const bankTransactionReference=String(req.body.bankTransactionReference||'').trim().slice(0,160)||null;
   const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,bank_transaction_reference)
    VALUES($1,$2,$3,$4,$5,'manual',$6)
-   ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',bank_transaction_reference=EXCLUDED.bank_transaction_reference,
+   ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',
+    bank_transaction_reference=COALESCE(EXCLUDED.bank_transaction_reference,contributions.bank_transaction_reference),
     received_at=NULL,reconciled_at=NULL,created_at=NOW()
    WHERE contributions.status IN('pending','failed')
    RETURNING id,tenant_id,period_id,tenant_member_id,amount_pence,status`,
-   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),String(req.body.claimedReference||'').trim().slice(0,160)||null]);
+   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),bankTransactionReference]);
   if(!created.rowCount)throw new AppError({code:'CONTRIBUTION_ALREADY_CONFIRMED',httpStatus:409,message:'This contribution has already been confirmed and cannot be resubmitted'});
   const oldReceipts=await pool.query("SELECT id,storage_key FROM receipts WHERE contribution_id=$1",[created.rows[0].id]);
   for(const oldReceipt of oldReceipts.rows)await deleteObject(oldReceipt.storage_key).catch(()=>undefined);
