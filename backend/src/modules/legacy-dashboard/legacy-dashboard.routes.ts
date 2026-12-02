@@ -737,7 +737,23 @@ router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
         )
     )
   ORDER BY cp.period_number LIMIT 1`,[me.tenant_id]);
- if(!period.rowCount){res.json({ok:true,data:null});return;}
+ if(!period.rowCount){
+  const waiting=await pool.query(`SELECT pi.collection_position,pi.status,pi.net_payout_pence,
+    u.full_name AS recipient_name
+   FROM payout_intents pi
+   JOIN tenant_members tm ON tm.id=pi.recipient_member_id
+   JOIN users u ON u.id=tm.user_id
+   WHERE pi.tenant_id=$1 AND pi.status<>'paid'
+   ORDER BY pi.collection_position LIMIT 1`,[me.tenant_id]);
+  if(waiting.rowCount){
+   const payout=waiting.rows[0];
+   res.json({ok:true,data:{state:'WAITING_FOR_PAYOUT',blockedByCycle:payout.collection_position,
+    payoutStatus:String(payout.status).toUpperCase(),recipientName:payout.recipient_name,
+    netPayoutPence:payout.net_payout_pence}});
+   return;
+  }
+  res.json({ok:true,data:null});return;
+ }
  const result=await pool.query(`SELECT c.id,c.status,c.payment_reference,
   EXISTS(SELECT 1 FROM receipts r WHERE r.contribution_id=c.id) AS has_receipt
   FROM contributions c WHERE c.period_id=$1 AND c.tenant_member_id=$2`,[period.rows[0].id,me.member_id]);
