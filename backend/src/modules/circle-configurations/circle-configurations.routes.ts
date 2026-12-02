@@ -18,7 +18,7 @@ const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>) =>
 
 router.get('/public', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT c.id, c.branch_id, b.name AS branch_name, c.name, c.contribution_amount_pence,
+    `SELECT c.id, c.branch_id, b.reference_code AS branch_reference_code, c.reference_code, b.name AS branch_name, c.name, c.contribution_amount_pence,
             c.frequency, c.max_co_savers, c.collection_positions, c.duration_periods,
             c.maintenance_fee_bps
      FROM circle_configurations c JOIN branches b ON b.id = c.branch_id
@@ -53,7 +53,7 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
        (branch_id, name, contribution_amount_pence, frequency, max_co_savers,
         collection_positions, duration_periods, public_join_enabled, maintenance_fee_bps, created_by_user_id)
        VALUES ($1, $2, $3, $4, $5, $5, $5, $6, $7, $8)
-       RETURNING id, branch_id, name, contribution_amount_pence, frequency,
+       RETURNING id, branch_id, reference_code, name, contribution_amount_pence, frequency,
                  max_co_savers, collection_positions, duration_periods, status,
                  public_join_enabled, maintenance_fee_bps, created_at`,
       [input.branchId, input.name, input.contributionAmountPence, input.frequency,
@@ -91,7 +91,7 @@ router.get('/branch/:branchId', requireAuth, asyncRoute(async (req, res) => {
     }
   }
   const result = await pool.query(
-    `SELECT c.id, c.branch_id, c.name, c.contribution_amount_pence, c.frequency,
+    `SELECT c.id, c.branch_id, c.reference_code, c.name, c.contribution_amount_pence, c.frequency,
             c.max_co_savers, c.collection_positions, c.duration_periods, c.status,
             c.public_join_enabled, c.maintenance_fee_bps, c.created_at
      FROM circle_configurations c
@@ -107,7 +107,7 @@ router.get('/branch/:branchId', requireAuth, asyncRoute(async (req, res) => {
 router.get('/:configurationId', asyncRoute(async (req, res) => {
   const id = z.string().uuid().parse(req.params.configurationId);
   const result = await pool.query(
-    `SELECT c.id, c.branch_id, b.name AS branch_name, c.name,
+    `SELECT c.id, c.branch_id, b.reference_code AS branch_reference_code, c.reference_code, b.name AS branch_name, c.name,
             c.contribution_amount_pence, c.frequency, c.max_co_savers,
             c.collection_positions, c.duration_periods, c.maintenance_fee_bps
      FROM circle_configurations c JOIN branches b ON b.id = c.branch_id
