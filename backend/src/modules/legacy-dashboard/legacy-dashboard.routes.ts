@@ -715,7 +715,10 @@ router.get('/contributions/me/current',requireAuth,asyncRoute(async(req,res)=>{
  res.json({ok:true,data:{id:row?.id||null,tenantId:me.tenant_id,periodId:period.rows[0].id,
   expectedAmountPence:me.contribution_amount_pence,reference:row?.payment_reference||(await pool.query('SELECT contribution_reference_for($1::uuid,$2::uuid,$3::uuid) AS reference',[me.tenant_id,period.rows[0].id,me.member_id])).rows[0].reference,
   deadlineAt:period.rows[0].due_at,state:row?.status==='received'||row?.status==='reconciled'?'CONFIRMED':row?.status==='failed'?'REJECTED':'PENDING',
-  hasReceipt:Boolean(row?.has_receipt),receiptStatus:row?.status==='failed'?'REJECTED':row?.has_receipt?'PENDING':null}});
+  // A rejected contribution may retain its previous receipt for audit purposes,
+  // but that receipt is no longer an active submission awaiting review.
+  hasReceipt:Boolean(row?.has_receipt && row.status==='pending'),
+  receiptStatus:row?.status==='failed'?'REJECTED':row?.status==='pending'&&row?.has_receipt?'PENDING':null}});
 }));
 router.get('/tenants/me/receipts',requireAuth,asyncRoute(async(req,res)=>{
  const result=await pool.query(`SELECT r.id,r.contribution_id,r.payout_id,r.content_type,r.storage_key,r.created_at,
