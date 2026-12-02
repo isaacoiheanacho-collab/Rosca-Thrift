@@ -270,10 +270,10 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
     WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]),
   pool.query(`SELECT pi.*,tm.position,u.full_name FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
     JOIN users u ON u.id=tm.user_id WHERE pi.tenant_id=$1 ORDER BY pi.collection_position`,[me.tenant_id]),
-  pool.query(`SELECT period_number,status,due_at FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number`,[me.tenant_id])
+  pool.query(`SELECT cp.period_number,cp.status,cp.due_at, EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=cp.tenant_id AND pi.collection_position=cp.period_number AND pi.status='paid') AS payout_paid FROM contribution_periods cp WHERE cp.tenant_id=$1 ORDER BY cp.period_number`,[me.tenant_id])
  ]);
  const statusMap:Record<string,string>={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
- const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows.find(p=>p.status==='scheduled')||periods.rows[0];
+ const currentPeriod=periods.rows.find(p=>p.status==='completed'&&!p.payout_paid)||periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='scheduled')||periods.rows[0];
  const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position) && Number(p.collection_position)===Number(currentPeriod?.period_number));
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
@@ -643,7 +643,7 @@ const legacyReceiptUpload=multer({storage:multer.memoryStorage(),limits:{fileSiz
 router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
  const file=req.file;if(!file)throw new AppError({code:'RECEIPT_FILE_REQUIRED',httpStatus:400,message:'Attach a receipt file'});
  const me=await currentSaverTenant(req.auth!.userId);if(!me)throw new AppError({code:'TENANT_MEMBERSHIP_NOT_FOUND',httpStatus:404,message:'No active circle membership'});
- const period=await pool.query("SELECT id FROM contribution_periods WHERE tenant_id=$1 AND status='open' ORDER BY period_number LIMIT 1",[me.tenant_id]);
+ const period=await pool.query(`SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1 AND cp.status IN('open','completed') AND (cp.status='open' OR NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=cp.tenant_id AND pi.collection_position=cp.period_number AND pi.status='paid')) ORDER BY cp.period_number LIMIT 1`,[me.tenant_id]);
  if(!period.rowCount)throw new AppError({code:'CONTRIBUTION_PERIOD_CLOSED',httpStatus:409,message:'There is no open contribution period'});
  const amount=Number(req.body.claimedAmount||me.contribution_amount_pence);
  if(!Number.isSafeInteger(amount)||amount!==Number(me.contribution_amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:400,message:'Receipt amount must match the configured contribution'});
