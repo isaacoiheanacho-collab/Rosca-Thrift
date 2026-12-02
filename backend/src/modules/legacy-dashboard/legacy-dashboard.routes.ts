@@ -297,7 +297,9 @@ router.get('/tenants/me/contributions',requireAuth,asyncRoute(async(req,res)=>{
    (c.id IS NOT NULL AND EXISTS(SELECT 1 FROM receipts r WHERE r.contribution_id=c.id)) AS has_receipt
    FROM tenant_members tm JOIN users u ON u.id=tm.user_id
    LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(
-     SELECT id FROM contribution_periods WHERE tenant_id=$1 AND status IN('open','completed') ORDER BY period_number DESC LIMIT 1)
+     SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1 AND cp.status IN('open','completed')
+       AND (cp.status='open' OR NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=cp.tenant_id AND pi.collection_position=cp.period_number AND pi.status='paid'))
+       ORDER BY cp.period_number LIMIT 1)
    WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]);
  res.json({ok:true,data:{members:result.rows.map(r=>({slotNumber:r.position,fullName:r.full_name,isMe:r.user_id===req.auth!.userId,
   contributionAmountPence:r.amount_pence,intentState:r.status==='reconciled'||r.status==='received'?'CONFIRMED':r.status==='failed'?'FAILED':'PENDING',
