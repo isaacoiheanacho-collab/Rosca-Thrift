@@ -24,16 +24,21 @@ router.post('/', requireAuth, asyncRoute(async (req, res) => {
   const input = recordSchema.parse(req.body);
   const created = await withTransaction(async (tx) => {
     const eligibility = await tx.query<{
-      period_id:string;period_status:string;tenant_status:string;branch_id:string;
+      period_id:string;period_number:number;period_status:string;tenant_status:string;branch_id:string;
       contribution_amount_pence:string;member_id:string;
     }>(
-      `SELECT cp.id AS period_id, cp.status AS period_status, t.status AS tenant_status,
+      `SELECT cp.id AS period_id, cp.period_number, cp.status AS period_status, t.status AS tenant_status,
               t.branch_id, c.contribution_amount_pence, tm.id AS member_id
        FROM contribution_periods cp
        JOIN tenants t ON t.id = cp.tenant_id
        JOIN circle_configurations c ON c.id = t.configuration_id
        JOIN tenant_members tm ON tm.tenant_id = t.id AND tm.user_id = $3
        WHERE cp.id = $1 AND t.id = $2 AND tm.registration_status = 'registered'
+         AND NOT EXISTS (
+           SELECT 1 FROM contribution_periods prior
+           WHERE prior.tenant_id = t.id AND prior.period_number < cp.period_number
+             AND NOT EXISTS (SELECT 1 FROM payout_intents pi WHERE pi.tenant_id = t.id AND pi.collection_position = prior.period_number AND pi.status = 'paid')
+         )
        FOR UPDATE OF cp`,
       [input.periodId, input.tenantId, req.auth!.userId],
     );
