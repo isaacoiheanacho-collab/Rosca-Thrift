@@ -667,7 +667,7 @@ router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,as
  await pool.query("UPDATE contributions SET status='reconciled',bank_transaction_reference=COALESCE($1,bank_transaction_reference),received_at=NOW(),reconciled_at=NOW() WHERE id=$2",[bankReference||null,id]);
  const reference=c.payment_reference;
  await pool.query(`INSERT INTO ledger_transactions(branch_id,tenant_id,transaction_type,amount_pence,reference_type,reference_id,external_reference,status)
-  VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,reference||null]);
+  VALUES($1,$2,'contribution_received',$3,'contribution',$4,$5,'reconciled')`,[c.branch_id,c.tenant_id,c.amount_pence,id,bankReference||null]);
  const count=await pool.query("SELECT COUNT(*)::int AS count FROM contributions WHERE period_id=$1 AND status='reconciled'",[c.period_id]);
  if(count.rows[0].count===c.capacity){
   await pool.query("UPDATE contribution_periods SET status='completed' WHERE id=$1",[c.period_id]);
