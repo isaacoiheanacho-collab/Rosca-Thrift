@@ -149,10 +149,7 @@ router.patch('/:contributionId/status', requireAuth, asyncRoute(async (req, res)
     );
     if (reconciled.rows[0].count === contribution.capacity) {
       await tx.query("UPDATE contribution_periods SET status = 'completed' WHERE id = $1", [contribution.period_id]);
-      await tx.query(
-        "UPDATE contribution_periods SET status = 'open' WHERE tenant_id = $1 AND period_number = (SELECT period_number + 1 FROM contribution_periods WHERE id = $2) AND status = 'scheduled'",
-        [contribution.tenant_id, contribution.period_id],
-      );
+      // The next period remains scheduled until this period's payout is confirmed paid.
       const recipient=await tx.query<{id:string}>(
         `SELECT id FROM tenant_members WHERE tenant_id=$1 AND position=$2
           AND registration_status='registered' AND onboarding_status='approved' AND verification_status='approved'`,
