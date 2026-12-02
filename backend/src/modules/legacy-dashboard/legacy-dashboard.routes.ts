@@ -265,7 +265,7 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
     FROM tenant_members tm JOIN users u ON u.id=tm.user_id
     LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(
       SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1
-      ORDER BY CASE WHEN cp.status='open' THEN 0 WHEN cp.status='completed' THEN 1 ELSE 2 END,
+      ORDER BY CASE WHEN cp.status='completed' AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=cp.tenant_id AND pi.collection_position=cp.period_number AND pi.status='paid') THEN 0 WHEN cp.status='open' THEN 1 ELSE 2 END,
         CASE WHEN cp.status='scheduled' THEN cp.period_number END ASC, cp.period_number DESC LIMIT 1)
     WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]),
   pool.query(`SELECT pi.*,tm.position,u.full_name FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
@@ -645,7 +645,7 @@ const legacyReceiptUpload=multer({storage:multer.memoryStorage(),limits:{fileSiz
 router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('receipt'),asyncRoute(async(req,res)=>{
  const file=req.file;if(!file)throw new AppError({code:'RECEIPT_FILE_REQUIRED',httpStatus:400,message:'Attach a receipt file'});
  const me=await currentSaverTenant(req.auth!.userId);if(!me)throw new AppError({code:'TENANT_MEMBERSHIP_NOT_FOUND',httpStatus:404,message:'No active circle membership'});
- const period=await pool.query(`SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1 AND cp.status IN('open','completed') AND (cp.status='open' OR NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=cp.tenant_id AND pi.collection_position=cp.period_number AND pi.status='paid')) ORDER BY cp.period_number LIMIT 1`,[me.tenant_id]);
+ const period=await pool.query(`SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1 AND cp.status='open' AND NOT EXISTS(SELECT 1 FROM contribution_periods prior WHERE prior.tenant_id=cp.tenant_id AND prior.period_number<cp.period_number AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=prior.tenant_id AND pi.collection_position=prior.period_number AND pi.status='paid')) ORDER BY cp.period_number LIMIT 1`,[me.tenant_id]);
  if(!period.rowCount)throw new AppError({code:'CONTRIBUTION_PERIOD_CLOSED',httpStatus:409,message:'There is no open contribution period'});
  const amount=Number(req.body.claimedAmount||me.contribution_amount_pence);
  if(!Number.isSafeInteger(amount)||amount!==Number(me.contribution_amount_pence))throw new AppError({code:'CONTRIBUTION_AMOUNT_MISMATCH',httpStatus:400,message:'Receipt amount must match the configured contribution'});
