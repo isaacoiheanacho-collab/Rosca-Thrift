@@ -139,6 +139,20 @@ CREATE TRIGGER circle_configurations_reference_code_immutable
 BEFORE UPDATE ON circle_configurations
 FOR EACH ROW EXECUTE FUNCTION prevent_reference_code_changes();
 
+-- Tenant sequence values are permanent identifiers and must never be recycled.
+CREATE OR REPLACE FUNCTION prevent_tenant_delete()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $
+BEGIN
+  RAISE EXCEPTION 'Circle tenants are retained as permanent records; cancel or archive instead of deleting';
+END;
+$;
+
+CREATE TRIGGER tenants_prevent_delete
+BEFORE DELETE ON tenants
+FOR EACH ROW EXECUTE FUNCTION prevent_tenant_delete();
+
 CREATE OR REPLACE FUNCTION contribution_reference_for(
   p_tenant_id UUID,
   p_period_id UUID,
