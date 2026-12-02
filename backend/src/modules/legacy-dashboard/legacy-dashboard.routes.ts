@@ -635,13 +635,13 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
  const key='receipts/'+req.auth!.userId+'/'+randomUUID()+(file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':'.jpg');
  await uploadObject(key,file.buffer,file.mimetype);
  try{
-  const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,payment_reference)
-   VALUES($1,$2,$3,$4,$5,'manual',NULL)
+  const created=await pool.query(`INSERT INTO contributions(tenant_id,period_id,tenant_member_id,amount_pence,idempotency_key,payment_provider,bank_transaction_reference)
+   VALUES($1,$2,$3,$4,$5,'manual',$6)
    ON CONFLICT(period_id,tenant_member_id) DO UPDATE SET status='pending',bank_transaction_reference=EXCLUDED.bank_transaction_reference,
     received_at=NULL,reconciled_at=NULL,created_at=NOW()
    WHERE contributions.status IN('pending','failed')
    RETURNING id,tenant_id,period_id,tenant_member_id,amount_pence,status`,
-   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID()]);
+   [me.tenant_id,period.rows[0].id,me.member_id,amount,'legacy-receipt:'+randomUUID(),String(req.body.claimedReference||'').trim().slice(0,160)||null]);
   if(!created.rowCount)throw new AppError({code:'CONTRIBUTION_ALREADY_CONFIRMED',httpStatus:409,message:'This contribution has already been confirmed and cannot be resubmitted'});
   const oldReceipts=await pool.query("SELECT id,storage_key FROM receipts WHERE contribution_id=$1",[created.rows[0].id]);
   for(const oldReceipt of oldReceipts.rows)await deleteObject(oldReceipt.storage_key).catch(()=>undefined);
@@ -653,7 +653,7 @@ router.post('/contributions/me/receipt',requireAuth,legacyReceiptUpload.single('
 }));
 router.post('/branch-admin/contributions/:contributionId/confirm',requireAuth,asyncRoute(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.contributionId);
- const found=await pool.query(`SELECT c.id,c.status,c.amount_pence,c.tenant_id,c.period_id,t.branch_id,t.capacity,t.configuration_id,cp.period_number,tm.user_id,
+ const found=await pool.query(`SELECT c.id,c.status,c.amount_pence,c.payment_reference,c.tenant_id,c.period_id,t.branch_id,t.capacity,t.configuration_id,cp.period_number,tm.user_id,
    cc.contribution_amount_pence,cc.maintenance_fee_bps
   FROM contributions c JOIN tenants t ON t.id=c.tenant_id JOIN circle_configurations cc ON cc.id=t.configuration_id
   JOIN contribution_periods cp ON cp.id=c.period_id JOIN tenant_members tm ON tm.id=c.tenant_member_id WHERE c.id=$1`,[id]);
