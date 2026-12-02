@@ -617,8 +617,11 @@ router.get('/super-admin/tenants/all',requireAuth,asyncRoute(async(req,res)=>{
 router.get('/super-admin/tenants/by-branch/:branchId',requireAuth,asyncRoute(async(req,res)=>{
  superAdminOnly(req);const id=z.string().uuid().parse(req.params.branchId);
  const result=await pool.query(`SELECT t.id,t.tenant_sequence,t.capacity,t.status,c.name AS configuration_name,
-  COALESCE((SELECT MAX(period_number) FILTER(WHERE status='open') FROM contribution_periods WHERE tenant_id=t.id),
-    (SELECT MAX(period_number) FROM contribution_periods WHERE tenant_id=t.id),1) AS current_cycle,
+  COALESCE(
+         (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status IN('open','completed')
+           AND NOT EXISTS(SELECT 1 FROM payout_intents pi WHERE pi.tenant_id=t.id AND pi.collection_position=cp.period_number AND pi.status='paid')),
+         (SELECT MIN(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id AND cp.status='scheduled'),
+         (SELECT MAX(cp.period_number) FROM contribution_periods cp WHERE cp.tenant_id=t.id),1) AS current_cycle,
   COUNT(tm.id) FILTER(WHERE tm.registration_status='registered')::int AS members
   FROM tenants t JOIN circle_configurations c ON c.id=t.configuration_id LEFT JOIN tenant_members tm ON tm.tenant_id=t.id
   WHERE t.branch_id=$1 GROUP BY t.id,c.name ORDER BY t.created_at DESC LIMIT 100`,[id]);
