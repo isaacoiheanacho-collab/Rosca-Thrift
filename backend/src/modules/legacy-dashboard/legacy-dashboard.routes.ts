@@ -260,15 +260,18 @@ router.get('/tenants/me',requireAuth,asyncRoute(async(req,res)=>{
  const [,payouts,periods]=await Promise.all([
   pool.query(`SELECT tm.id,tm.position,u.full_name,tm.user_id,COALESCE(c.amount_pence,0)::text AS contribution_amount_pence,c.status AS contribution_status
     FROM tenant_members tm JOIN users u ON u.id=tm.user_id
-    LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(SELECT id FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number LIMIT 1)
+    LEFT JOIN contributions c ON c.tenant_member_id=tm.id AND c.period_id=(
+      SELECT cp.id FROM contribution_periods cp WHERE cp.tenant_id=$1
+      ORDER BY CASE WHEN cp.status='open' THEN 0 WHEN cp.status='completed' THEN 1 ELSE 2 END,
+        CASE WHEN cp.status='scheduled' THEN cp.period_number END ASC, cp.period_number DESC LIMIT 1)
     WHERE tm.tenant_id=$1 AND tm.registration_status='registered' ORDER BY tm.position`,[me.tenant_id]),
   pool.query(`SELECT pi.*,tm.position,u.full_name FROM payout_intents pi JOIN tenant_members tm ON tm.id=pi.recipient_member_id
     JOIN users u ON u.id=tm.user_id WHERE pi.tenant_id=$1 ORDER BY pi.collection_position`,[me.tenant_id]),
   pool.query(`SELECT period_number,status,due_at FROM contribution_periods WHERE tenant_id=$1 ORDER BY period_number`,[me.tenant_id])
  ]);
- const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position));
  const statusMap:Record<string,string>={filling:'FILLING',awaiting_verification:'AWAITING_VERIFICATION',active:'ACTIVE',completed:'COMPLETED',suspended:'SUSPENDED',cancelled:'CANCELLED'};
  const currentPeriod=periods.rows.find(p=>p.status==='open')||periods.rows.find(p=>p.status==='completed')||periods.rows.find(p=>p.status==='scheduled')||periods.rows[0];
+ const myPayout=payouts.rows.find(p=>Number(p.collection_position)===Number(me.position) && Number(p.collection_position)===Number(currentPeriod?.period_number));
  res.json({ok:true,data:{
   tenant:{id:me.tenant_id,name:me.configuration_name,status:statusMap[me.status]||String(me.status).toUpperCase(),
     currentCycle:currentPeriod?.period_number||1,currentTenure:me.tenant_sequence,memberCapacity:me.capacity,
